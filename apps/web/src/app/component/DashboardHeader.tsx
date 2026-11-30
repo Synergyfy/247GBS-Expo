@@ -5,8 +5,9 @@ import { Search, Bell, ChevronDown, LogOut, User, Settings, Gift, ArrowUpRight, 
 import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { clearStoredUser } from "@/lib/auth";
-import { getStoredNotifications, INITIAL_NOTIFICATIONS } from "@/data/notifications";
+import { clearStoredUser, getStoredUser } from "@/lib/auth";
+import type { PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
 const QUICK_SEARCH_ROUTES: Record<
     "admin" | "business" | "customer",
@@ -44,10 +45,15 @@ const QUICK_SEARCH_ROUTES: Record<
         { label: "My Tickets & Passes", category: "Access", href: "/dashboard/customer/tickets", keywords: "tickets passes qr code receipt" },
         { label: "My Schedule & Agenda", category: "Events", href: "/dashboard/customer/schedule", keywords: "schedule agenda pdf reminders sessions" },
         { label: "MCOM Rewards", category: "Loyalty", href: "/dashboard/customer/rewards", keywords: "rewards points redeem cashback" },
-        { label: "Explore Booths", category: "Expo Hall", href: "/dashboard/customer/booths/101", keywords: "booths exhibitors chat consultation" },
+        { label: "Explore Booths", category: "Expo Hall", href: "/dashboard/customer/booths", keywords: "booths exhibitors chat consultation" },
         { label: "Profile", category: "Account", href: "/dashboard/customer/profile", keywords: "profile bio identity" },
         { label: "Settings", category: "Account", href: "/dashboard/customer/settings", keywords: "settings preferences security" },
     ],
+};
+
+type StoredNotificationUser = NonNullable<ReturnType<typeof getStoredUser>> & {
+    id?: string;
+    userId?: string;
 };
 
 interface DashboardHeaderProps {
@@ -66,10 +72,21 @@ export default function DashboardHeader({ user, searchPlaceholder, dashboardType
     const [searchQuery, setSearchQuery] = useState("");
     const [searchOpen, setSearchOpen] = useState(false);
     const searchRef = useRef<HTMLDivElement>(null);
-    const [unreadCount, setUnreadCount] = useState(
-        () => INITIAL_NOTIFICATIONS[dashboardType].filter((n) => !n.read).length
-    );
+    const [notificationIdentity, setNotificationIdentity] = useState<{ owner: string; key: string } | null>(null);
+    const [refreshKey, setRefreshKey] = useState(0);
     const router = useRouter();
+
+    const notificationPath = notificationIdentity
+        ? notificationIdentity.owner
+            ? `/platform/notification?owner=${encodeURIComponent(notificationIdentity.owner)}`
+            : "/platform/notification"
+        : null;
+    const notificationResource = useApiResource<PlatformItem[]>(
+        notificationPath,
+        `${dashboardType}:${notificationIdentity?.key ?? ""}:${refreshKey}`,
+        true
+    );
+    const unreadCount = (notificationResource.data ?? []).filter((record) => record.read !== true).length;
 
     const routes = QUICK_SEARCH_ROUTES[dashboardType] || [];
     const filteredRoutes = searchQuery.trim()
@@ -94,14 +111,18 @@ export default function DashboardHeader({ user, searchPlaceholder, dashboardType
     }, []);
 
     useEffect(() => {
-        const refreshUnread = () => {
-            const list = getStoredNotifications(dashboardType);
-            setUnreadCount(list.filter((n) => !n.read).length);
-        };
-        refreshUnread();
+        const stored = getStoredUser() as StoredNotificationUser | null;
+        setNotificationIdentity({
+            owner: stored?.id ?? stored?.userId ?? "",
+            key: stored?.email ?? stored?.name ?? "",
+        });
+    }, [dashboardType]);
+
+    useEffect(() => {
+        const refreshUnread = () => setRefreshKey((value) => value + 1);
         window.addEventListener("chs_notifications_changed", refreshUnread);
         return () => window.removeEventListener("chs_notifications_changed", refreshUnread);
-    }, [dashboardType]);
+    }, []);
 
     const handleLogout = () => {
         setProfileOpen(false);

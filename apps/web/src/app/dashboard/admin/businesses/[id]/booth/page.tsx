@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowLeft,
@@ -25,19 +25,122 @@ import {
   Tag,
   DollarSign
 } from "lucide-react";
-import { INITIAL_BUSINESSES, Business } from "../../data";
+import { useApiResource } from "@/lib/useApiResource";
+
+interface BusinessProduct {
+  name: string;
+  description: string;
+  price: string;
+  image: string;
+  buttonLabel: string;
+}
+
+interface Business {
+  id: string;
+  name: string;
+  owner: string;
+  email: string;
+  cac: string;
+  status: "Standard" | "Verified" | "Premium";
+  dateSynced: string;
+  revenue: string;
+  eventsHeld: number;
+  location: string;
+  suspended?: boolean;
+  tagline?: string;
+  description?: string;
+  boothNumber?: string;
+  banner?: string;
+  phone?: string;
+  website?: string;
+  products?: BusinessProduct[];
+}
+
+interface ApiBusinessUser {
+  id: string;
+  name?: string;
+  email?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  booth?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function readNumber(source: Record<string, unknown>, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function mapBusiness(record: ApiBusinessUser): Business {
+  const booth = record.booth && typeof record.booth === "object" ? record.booth : {};
+  const tier = readText(booth, ["tier", "plan"], "Standard");
+  const status: Business["status"] =
+    tier === "Premium" || tier === "Verified"
+      ? tier
+      : readText(booth, ["status"], "").toUpperCase() === "APPROVED"
+        ? "Verified"
+        : "Standard";
+  const rawProducts = Array.isArray(booth.products) ? booth.products : [];
+  const products = rawProducts
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+    .map((item) => ({
+      name: readText(item, ["name", "title"], "Product"),
+      description: readText(item, ["description", "details"], ""),
+      price: readText(item, ["price", "amount"], "—"),
+      image: readText(item, ["image", "imageUrl"], ""),
+      buttonLabel: readText(item, ["buttonLabel", "cta"], "View")
+    }));
+
+  return {
+    id: record.id,
+    name: readText(record, ["name", "businessName"], "Unnamed business"),
+    owner: readText(record, ["owner", "ownerName", "name"], "Business owner"),
+    email: readText(record, ["email"], ""),
+    cac: readText(booth, ["cac", "companyNumber", "registrationNumber"], "N/A"),
+    status,
+    dateSynced: record.updatedAt || record.createdAt || "—",
+    revenue: readText(booth, ["revenue", "gmv"], "£0"),
+    eventsHeld: readNumber(booth, ["eventsHeld", "events"], 0),
+    location: readText(booth, ["location", "city", "country"], "Digital Expo Hall"),
+    suspended: readText(booth, ["suspended", "status"], "").toUpperCase() === "SUSPENDED",
+    tagline: readText(booth, ["tagline"], ""),
+    description: readText(booth, ["description"], ""),
+    boothNumber: readText(booth, ["boothNumber", "booth"], ""),
+    banner: readText(booth, ["banner", "bannerImage", "logo"], ""),
+    phone: readText(booth, ["phone"], ""),
+    website: readText(booth, ["website"], ""),
+    products
+  };
+}
 
 export default function AdminViewBoothPage() {
   const params = useParams();
-  const router = useRouter();
   const rawId = params?.id as string;
+  const businessesResource = useApiResource<ApiBusinessUser[]>("/admin/businesses");
+  const [business, setBusiness] = useState<Business | null>(null);
 
-  const foundBiz =
-    INITIAL_BUSINESSES.find(
-      (b) => b.id.toLowerCase() === rawId?.toLowerCase() || b.cac.toLowerCase() === rawId?.toLowerCase()
-    ) || INITIAL_BUSINESSES[0];
-
-  const [business, setBusiness] = useState<Business>(foundBiz);
+  useEffect(() => {
+    const match = (businessesResource.data ?? [])
+      .map(mapBusiness)
+      .find((item) => item.id.toLowerCase() === rawId?.toLowerCase() || item.cac.toLowerCase() === rawId?.toLowerCase());
+    setBusiness(match ?? null);
+  }, [businessesResource.data, rawId]);
   const [activeTab, setActiveTab] = useState<"branding" | "information" | "contact" | "products">("branding");
   const [syncing, setSyncing] = useState(false);
   const [showSuspendModal, setShowSuspendModal] = useState(false);
@@ -52,7 +155,34 @@ export default function AdminViewBoothPage() {
     }, 4000);
   };
 
+  if (!business) {
+    return (
+      <div className="max-w-6xl mx-auto space-y-3.5 sm:space-y-4">
+        <Link
+          href="/dashboard/admin/businesses"
+          className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 hover:text-orange-600 transition-colors bg-white px-3 py-1.5 rounded-lg border border-slate-200/80 shadow-2xs"
+        >
+          <ArrowLeft className="w-3.5 h-3.5 text-orange-600" />
+          <span>Back to Registered Businesses</span>
+        </Link>
+        <div className="bg-white p-8 rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs text-center">
+          <Building2 className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+          <h1 className="text-sm font-extrabold text-slate-900">
+            {businessesResource.loading ? "Loading booth" : "No booth found"}
+          </h1>
+          <p className="text-xs text-slate-500 font-medium mt-1">
+            {businessesResource.error ||
+              (businessesResource.loading
+                ? "Fetching the latest exhibitor profile."
+                : "This business is unavailable or has been removed.")}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   const handleResync = () => {
+    if (!business) return;
     setSyncing(true);
     setTimeout(() => {
       setSyncing(false);
@@ -61,8 +191,9 @@ export default function AdminViewBoothPage() {
   };
 
   const handleToggleSuspend = () => {
+    if (!business) return;
     const nextSuspended = !business.suspended;
-    setBusiness((prev) => ({ ...prev, suspended: nextSuspended }));
+    setBusiness((prev) => (prev ? { ...prev, suspended: nextSuspended } : prev));
     setShowSuspendModal(false);
     showToast(
       nextSuspended
@@ -73,6 +204,7 @@ export default function AdminViewBoothPage() {
 
   const handleSendEmail = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!business) return;
     setShowEmailModal(false);
     showToast(`Notice dispatched to ${business.email}`);
   };
@@ -141,7 +273,7 @@ export default function AdminViewBoothPage() {
               )}
               <span className="text-slate-300">•</span>
               <span className="text-[10px] sm:text-[11px] font-bold text-slate-500">
-                {business.boothNumber || "Booth A-101"}
+                {business.boothNumber || "Booth not assigned"}
               </span>
             </div>
             <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight leading-snug">
@@ -253,7 +385,7 @@ export default function AdminViewBoothPage() {
                     {business.name}
                   </h4>
                   <p className="text-[11px] text-slate-400 truncate">
-                    {business.boothNumber || "Booth A-101"} • {business.location}
+                    {business.boothNumber || "Booth not assigned"} • {business.location}
                   </p>
                 </div>
               </div>
@@ -272,13 +404,13 @@ export default function AdminViewBoothPage() {
               <span className="text-[10px] font-bold text-slate-400 uppercase block">
                 KYB Verification Status
               </span>
-              <span className="font-bold text-emerald-600 block">Verified Entity (CHS Synced)</span>
+              <span className="font-bold text-slate-500 block">Not recorded</span>
             </div>
             <div className="p-3 bg-white rounded-xl border border-slate-200/80 shadow-2xs">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">
                 MCOM Storefront Integration
               </span>
-              <span className="font-bold text-orange-600 block">Live & Active</span>
+              <span className="font-bold text-slate-500 block">Not recorded</span>
             </div>
           </div>
         </div>
@@ -321,7 +453,7 @@ export default function AdminViewBoothPage() {
               <input
                 type="text"
                 readOnly
-                value={business.tagline || "Enterprise solutions and verified business products."}
+                value={business.tagline || "Not provided"}
                 className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs sm:text-sm font-medium text-slate-800 cursor-not-allowed outline-none"
               />
             </div>
@@ -332,7 +464,7 @@ export default function AdminViewBoothPage() {
               </label>
               <textarea
                 readOnly
-                value={business.description || "Official verified exhibitor on the 247GBS Digital Expo."}
+                value={business.description || "Not provided"}
                 className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 h-24 text-xs font-medium text-slate-700 resize-none cursor-not-allowed outline-none"
               />
             </div>
@@ -434,7 +566,7 @@ export default function AdminViewBoothPage() {
                 <Phone className="w-3 h-3 text-slate-500" /> Contact Phone
               </span>
               <p className="font-bold text-slate-900 text-xs sm:text-sm">
-                {business.phone || "+44 20 7946 0912"}
+                {business.phone || "Not provided"}
               </p>
             </div>
 
@@ -443,7 +575,7 @@ export default function AdminViewBoothPage() {
                 <Globe className="w-3 h-3 text-slate-500" /> Official Website
               </span>
               <p className="font-bold text-orange-600 text-xs sm:text-sm truncate">
-                {business.website || "https://247gbs.com"}
+                {business.website || "Not provided"}
               </p>
             </div>
           </div>

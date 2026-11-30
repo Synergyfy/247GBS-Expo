@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, useEffect, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
@@ -31,6 +31,8 @@ import {
   Sparkles
 } from "lucide-react";
 import { ADMIN_NAV_GROUPS, MOBILE_PRIMARY_TABS } from "./adminNavConfig";
+import { type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
@@ -57,8 +59,28 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
 function AdminMobileNavContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const approvalsResource = useApiResource<PlatformItem[]>("/admin/approvals/pending");
+  const disputesResource = useApiResource<PlatformItem[]>("/admin/disputes");
   const initialOpen = searchParams?.get('drawer') === 'true';
   const [isDrawerOpen, setIsDrawerOpen] = useState(initialOpen);
+
+  const badgeCounts = useMemo<Record<string, number>>(() => {
+    const approvals = approvalsResource.data?.length ?? 0;
+    const disputes =
+      disputesResource.data?.filter((item) => {
+        const status = String(item.status ?? "").toLowerCase();
+        return !["resolved", "closed", "dismissed"].includes(status);
+      }).length ?? 0;
+    return {
+      "/dashboard/admin/approvals": approvals,
+      "/dashboard/admin/disputes": disputes,
+    };
+  }, [approvalsResource.data, disputesResource.data]);
+
+  const resolveBadge = (href: string) => {
+    const count = badgeCounts[href] ?? 0;
+    return count > 0 ? count : undefined;
+  };
 
   useEffect(() => {
     if (searchParams?.get('drawer') === 'true') {
@@ -143,6 +165,7 @@ function AdminMobileNavContent() {
             const isActive = tab.exact
               ? pathname === tab.href
               : pathname.startsWith(tab.href);
+            const badge = resolveBadge(tab.href);
 
             return (
               <Link
@@ -157,9 +180,9 @@ function AdminMobileNavContent() {
               >
                 <div className="relative">
                   {renderIcon(tab.iconName, `w-5 h-5 ${isActive ? "text-orange-600 scale-105" : "text-slate-500"}`)}
-                  {tab.badge && (
-                    <span className="absolute -top-1 -right-2 bg-orange-600 text-white text-[8px] font-black px-1 py-0.2 rounded-full ring-2 ring-white">
-                      {tab.badge}
+                  {badge && (
+                    <span className="absolute -top-1 -right-2 bg-orange-600 text-white text-[8px] font-black px-1 py-0.2 rounded-full whitespace-nowrap ring-2 ring-white">
+                      {badge}
                     </span>
                   )}
                 </div>
@@ -309,6 +332,7 @@ function AdminMobileNavContent() {
                               const isActive = item.exact
                                 ? pathname === item.href
                                 : pathname.startsWith(item.href);
+                              const badge = resolveBadge(item.href);
 
                               return (
                                 <Link
@@ -327,15 +351,15 @@ function AdminMobileNavContent() {
                                     </span>
                                     <span className="truncate">{item.label}</span>
                                   </div>
-                                  {item.badge && (
+                                  {badge && (
                                     <span
-                                      className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${
+                                      className={`text-[9px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap shrink-0 ${
                                         isActive
                                           ? "bg-white text-orange-600"
                                           : "bg-orange-100 text-orange-700"
                                       }`}
                                     >
-                                      {item.badge}
+                                      {badge}
                                     </span>
                                   )}
                                 </Link>

@@ -11,7 +11,11 @@ import {
   isCustomerRouteActive
 } from "./customerNavConfig";
 
-export default function CustomerMobileNav() {
+interface CustomerMobileNavProps {
+  user: { name: string; email: string; initials: string };
+}
+
+export default function CustomerMobileNav({ user }: CustomerMobileNavProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -107,12 +111,12 @@ export default function CustomerMobileNav() {
                 <div className="w-7 h-7 rounded-lg bg-orange-600 text-white font-black text-xs flex items-center justify-center">
                   E
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
                     Visitor Navigation
                   </h3>
-                  <p className="text-[10px] text-slate-400 font-medium">
-                    John Doe • VIP Pass Holder
+                  <p className="text-[10px] text-slate-400 font-medium truncate">
+                    {user.name} • {user.email || "Visitor"}
                   </p>
                 </div>
               </div>

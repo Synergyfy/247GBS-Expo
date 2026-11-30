@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search,
@@ -22,6 +22,9 @@ import {
   ShieldAlert,
   Send
 } from "lucide-react";
+import Modal from "@/app/component/Modal";
+import { platformApi, type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 
 interface Visitor {
   id: string;
@@ -33,66 +36,86 @@ interface Visitor {
   ticketsPurchased: number;
   totalSpent: string;
   lastActive: string;
-  revoked?: boolean;
+  revoked: boolean;
 }
 
-const INITIAL_VISITORS: Visitor[] = [
-  {
-    id: "v_1",
-    name: "Samuel Etim",
-    email: "samuel@example.com",
-    type: "VIP",
-    country: "Nigeria",
-    joinDate: "2026-01-05",
-    ticketsPurchased: 8,
-    totalSpent: "£620.00",
-    lastActive: "2 hours ago"
-  },
-  {
-    id: "v_2",
-    name: "Emma Wilson",
-    email: "emma.w@domain.com",
-    type: "Standard",
-    country: "UK",
-    joinDate: "2026-01-12",
-    ticketsPurchased: 3,
-    totalSpent: "£145.00",
-    lastActive: "Active now"
-  },
-  {
-    id: "v_3",
-    name: "Chen Wei",
-    email: "chen.wei@china-hub.cn",
-    type: "Guest",
-    country: "China",
-    joinDate: "2026-02-05",
-    ticketsPurchased: 0,
-    totalSpent: "£0.00",
-    lastActive: "5 days ago"
-  },
-  {
-    id: "v_4",
-    name: "Isabella Garcia",
-    email: "isabella@tech.es",
-    type: "VIP",
-    country: "Spain",
-    joinDate: "2025-12-15",
-    ticketsPurchased: 12,
-    totalSpent: "£1,240.00",
-    lastActive: "1 day ago"
+const META_KEYS = new Set([
+  "id",
+  "kind",
+  "key",
+  "ownerId",
+  "status",
+  "createdAt",
+  "updatedAt",
+]);
+
+function recordData(record: PlatformItem): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !META_KEYS.has(key)),
+  );
+}
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
   }
-];
+  return fallback;
+}
+
+function readNumber(
+  source: Record<string, unknown>,
+  keys: string | string[],
+  fallback = 0,
+): number {
+  const candidates = Array.isArray(keys) ? keys : [keys];
+  for (const key of candidates) {
+    const value = Number(source[key]);
+    if (Number.isFinite(value)) return value;
+  }
+  return fallback;
+}
+
+function formatCurrency(value: number): string {
+  return `£${value.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function mapVisitor(record: PlatformItem): Visitor {
+  const source = record as Record<string, unknown>;
+  const tier = readText(source, ["type", "tier", "passTier"], "Guest");
+  const spent = readNumber(source, ["totalSpent", "spend", "revenue"]);
+  return {
+    id: record.id,
+    name: readText(source, ["name", "attendee", "fullName"], record.key ?? "Visitor"),
+    email: readText(source, ["email", "emailAddress"], "—"),
+    type: tier === "VIP" || tier === "Standard" ? tier : "Guest",
+    country: readText(source, ["country", "location"], "—"),
+    joinDate: readText(source, ["joinDate", "createdAt"], "—"),
+    ticketsPurchased: readNumber(source, ["ticketsPurchased", "tickets", "orders"]),
+    totalSpent: formatCurrency(spent),
+    lastActive: readText(source, ["lastActive", "lastSeen", "updatedAt"], "—"),
+    revoked: source.revoked === true || record.status === "Revoked",
+  };
+}
+
+function downloadFile(name: string, content: string) {
+  const blob = new Blob([content], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
 
 export default function AdminVisitorsPage() {
-  const [visitors, setVisitors] = useState<Visitor[]>(INITIAL_VISITORS);
+  const visitorResource = usePlatformResource<PlatformItem>("visitor");
+
   const [searchTerm, setSearchTerm] = useState("");
   const [typeFilter, setTypeFilter] = useState("All");
-  const [currentPage, setCurrentPage] = useState(1);
-
-  // Contextual menu state
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
-
-  // Modals
+  const [currentPage, setCurrentPage] = useState(1);
   const [selectedVisitorForDossier, setSelectedVisitorForDossier] = useState<Visitor | null>(null);
   const [resendConfirmVisitor, setResendConfirmVisitor] = useState<Visitor | null>(null);
   const [tierConfirmState, setTierConfirmState] = useState<{
@@ -100,21 +123,16 @@ export default function AdminVisitorsPage() {
     newType: Visitor["type"];
   } | null>(null);
   const [revokeConfirmVisitor, setRevokeConfirmVisitor] = useState<Visitor | null>(null);
-
-  // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 4000);
-  };
+  const visitors = useMemo(
+    () => (visitorResource.data ?? []).map(mapVisitor),
+    [visitorResource.data],
+  );
 
-  // Close contextual menu when clicking outside
   useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement;
       if (!target.closest(".visitor-menu-container")) {
         setActiveMenuId(null);
       }
@@ -131,51 +149,138 @@ export default function AdminVisitorsPage() {
     return matchesSearch && matchesType;
   });
 
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(filteredVisitors.length / pageSize));
+  const page = Math.min(currentPage, totalPages);
+  const pagedVisitors = filteredVisitors.slice((page - 1) * pageSize, page * pageSize);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, typeFilter]);
+
+  const ticketRevenue = visitors.reduce((sum, visitor) => {
+    const value = Number(visitor.totalSpent.replace(/[^\d.]/g, ""));
+    return sum + (Number.isFinite(value) ? value : 0);
+  }, 0);
+  const activePasses = visitors.filter((visitor) => !visitor.revoked).length;
+  const repeatVisitors = visitors.filter((visitor) => visitor.ticketsPurchased > 1).length;
+  const retentionRate =
+    visitors.length === 0 ? 0 : Math.round((repeatVisitors / visitors.length) * 100);
+
   const stats = [
-    { label: "Total Visitors", val: "42,891", sub: "+12% this month", icon: <User className="w-4 h-4 text-blue-600 shrink-0" /> },
-    { label: "Ticket Revenue", val: "£284k", sub: "+5.4% growth", icon: <CreditCard className="w-4 h-4 text-orange-600 shrink-0" /> },
-    { label: "Active Passes", val: "8,412", sub: "19% conversion", icon: <Award className="w-4 h-4 text-emerald-600 shrink-0" /> },
-    { label: "Retention", val: "64%", sub: "Repeat visitors", icon: <History className="w-4 h-4 text-purple-600 shrink-0" /> }
+    {
+      label: "Total Visitors",
+      val: visitors.length.toLocaleString("en-GB"),
+      sub: visitors.length === 0 ? "No registrations" : "Registered visitors",
+      icon: <User className="w-4 h-4 text-slate-400 shrink-0" />,
+    },
+    {
+      label: "Ticket Revenue",
+      val: formatCurrency(ticketRevenue),
+      sub: ticketRevenue === 0 ? "No revenue recorded" : "Recorded revenue",
+      icon: <CreditCard className="w-4 h-4 text-slate-400 shrink-0" />,
+    },
+    {
+      label: "Active Passes",
+      val: activePasses.toLocaleString("en-GB"),
+      sub: activePasses === 0 ? "No active passes" : "Active passes",
+      icon: <Award className="w-4 h-4 text-slate-400 shrink-0" />,
+    },
+    {
+      label: "Repeat Rate",
+      val: `${retentionRate}%`,
+      sub: visitors.length === 0 ? "No retention data" : `${repeatVisitors} returning`,
+      icon: <History className="w-4 h-4 text-slate-400 shrink-0" />,
+    },
   ];
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  const updateVisitor = async (visitor: Visitor, patch: Record<string, unknown>, message: string) => {
+    const record = visitorResource.data?.find((item) => item.id === visitor.id);
+    if (!record) return;
+    try {
+      await visitorResource.update(visitor.id, { ...recordData(record), ...patch });
+      setActiveMenuId(null);
+      showToast(message);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Visitor update failed");
+    }
+  };
 
   const handleConfirmTierChange = () => {
     if (!tierConfirmState) return;
     const { visitor, newType } = tierConfirmState;
-    setVisitors((prev) =>
-      prev.map((item) => (item.id === visitor.id ? { ...item, type: newType } : item))
+    void updateVisitor(
+      visitor,
+      { type: newType, passTier: newType },
+      `${visitor.name}'s pass updated to ${newType}`,
     );
-    showToast(`${visitor.name}'s pass updated to ${newType}`);
     setTierConfirmState(null);
-    setActiveMenuId(null);
   };
 
   const handleConfirmRevoke = () => {
     if (!revokeConfirmVisitor) return;
     const nextRevoked = !revokeConfirmVisitor.revoked;
-    setVisitors((prev) =>
-      prev.map((item) =>
-        item.id === revokeConfirmVisitor.id ? { ...item, revoked: nextRevoked } : item
-      )
-    );
-    showToast(
+    void updateVisitor(
+      revokeConfirmVisitor,
+      { revoked: nextRevoked, status: nextRevoked ? "Revoked" : "Active" },
       nextRevoked
         ? `Pass revoked for ${revokeConfirmVisitor.name}`
-        : `Pass reactivated for ${revokeConfirmVisitor.name}`
+        : `Pass reactivated for ${revokeConfirmVisitor.name}`,
     );
     setRevokeConfirmVisitor(null);
-    setActiveMenuId(null);
   };
 
-  const handleConfirmResend = () => {
+  const handleResendPass = async () => {
     if (!resendConfirmVisitor) return;
-    showToast(`Pass confirmation dispatched to ${resendConfirmVisitor.email}`);
-    setResendConfirmVisitor(null);
-    setActiveMenuId(null);
+    const visitor = resendConfirmVisitor;
+    try {
+      await platformApi.create("notification", {
+        key: `pass-resend-${visitor.id}-${Date.now()}`,
+        ownerId: visitor.id,
+        status: "Sent",
+        data: {
+          title: "Your 247GBS access pass",
+          message: `Updated access pass dispatched to ${visitor.email}.`,
+          category: "event",
+          href: "/dashboard/customer/tickets",
+          read: false,
+          createdAt: new Date().toLocaleDateString("en-GB", {
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+          }),
+        },
+      });
+      showToast(`Pass confirmation dispatched to ${visitor.email}`);
+      setResendConfirmVisitor(null);
+      setActiveMenuId(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Pass email dispatch failed");
+    }
+  };
+
+  const downloadPass = (visitor: Visitor) => {
+    const content = [
+      "247GBS Digital Expo Access Pass",
+      `Reference: ${visitor.id.toUpperCase()}-SECURE-QR`,
+      `Attendee: ${visitor.name}`,
+      `Email: ${visitor.email}`,
+      `Tier: ${visitor.type}`,
+      `Country: ${visitor.country}`,
+      `Status: ${visitor.revoked ? "REVOKED" : "ACTIVE"}`,
+    ].join("\n");
+    downloadFile(`247gbs-pass-${visitor.id}.txt`, content);
+    showToast(`QR Pass downloaded for ${visitor.name}`);
+    setSelectedVisitorForDossier(null);
   };
 
   return (
     <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6 relative">
-      {/* Toast Notification — Smooth Slide-in with framer-motion */}
       <AnimatePresence>
         {toastMessage && (
           <motion.div
@@ -200,48 +305,39 @@ export default function AdminVisitorsPage() {
         )}
       </AnimatePresence>
 
-      {/* Compact Header */}
       <div>
         <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
-          Attendees & Visitors
+          Attendees &amp; Visitors
         </h1>
         <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
           Monitor attendee registrations, season pass redemptions, and platform engagement.
         </p>
       </div>
 
-      {/* Horizontal Scroll KPI Cards on Mobile */}
       <div>
         <div className="flex lg:grid lg:grid-cols-4 gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
-          {stats.map((s, i) => (
+          {stats.map((stat, i) => (
             <div
               key={i}
               className="w-[46%] min-w-[150px] sm:w-[180px] lg:w-auto shrink-0 snap-start bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col justify-between"
             >
               <div className="flex items-center justify-between gap-1.5 mb-1">
                 <span className="text-[11px] sm:text-xs font-bold text-slate-500 truncate">
-                  {s.label}
+                  {stat.label}
                 </span>
-                {s.icon}
+                {stat.icon}
               </div>
               <div className="text-base sm:text-lg lg:text-xl font-extrabold text-slate-900 leading-tight">
-                {s.val}
+                {stat.val}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-0.5 truncate">
-                {s.sub}
+                {stat.sub}
               </div>
             </div>
           ))}
         </div>
-        <div className="flex items-center justify-center gap-1.5 mt-2 lg:hidden">
-          <span className="w-4 h-1 rounded-full bg-orange-600" />
-          <span className="w-1.5 h-1 rounded-full bg-slate-300" />
-          <span className="w-1.5 h-1 rounded-full bg-slate-300" />
-          <span className="w-1.5 h-1 rounded-full bg-slate-300" />
-        </div>
       </div>
 
-      {/* Control Bar: Search + Filter Tabs */}
       <div className="flex flex-col md:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
@@ -280,9 +376,11 @@ export default function AdminVisitorsPage() {
         </div>
       </div>
 
-      {/* Visitor Directory */}
+      {visitorResource.error && (
+        <p className="text-xs font-bold text-red-600">{visitorResource.error}</p>
+      )}
+
       <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs overflow-visible">
-        {/* Desktop Table */}
         <div className="hidden md:block overflow-x-visible">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -305,13 +403,13 @@ export default function AdminVisitorsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredVisitors.map((visitor) => (
+              {pagedVisitors.map((visitor) => (
                 <tr key={visitor.id} className="hover:bg-slate-50/60 transition-colors">
                   <td className="px-6 py-4">
                     <p className="font-extrabold text-sm text-slate-900 leading-tight">
                       {visitor.name}
                       {visitor.revoked && (
-                        <span className="ml-2 text-[10px] font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded-md">
+                        <span className="ml-2 text-[10px] font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
                           Revoked
                         </span>
                       )}
@@ -322,12 +420,12 @@ export default function AdminVisitorsPage() {
                   </td>
                   <td className="px-6 py-4">
                     <span
-                      className={`text-xs font-black uppercase tracking-wider ${
+                      className={`text-xs font-black uppercase tracking-wider whitespace-nowrap shrink-0 ${
                         visitor.type === "VIP"
                           ? "text-purple-600"
                           : visitor.type === "Standard"
-                          ? "text-blue-600"
-                          : "text-slate-500"
+                            ? "text-blue-600"
+                            : "text-slate-500"
                       }`}
                     >
                       {visitor.type}
@@ -387,7 +485,6 @@ export default function AdminVisitorsPage() {
                         <MoreVertical className="w-3.5 h-3.5" />
                       </button>
 
-                      {/* CONTEXTUAL DROPDOWN MENU */}
                       {activeMenuId === visitor.id && (
                         <div className="absolute right-0 top-full mt-1.5 z-40 bg-white border border-slate-200 rounded-2xl shadow-xl w-56 p-2 space-y-2 text-left animate-in fade-in zoom-in-95">
                           <div>
@@ -421,7 +518,6 @@ export default function AdminVisitorsPage() {
                               <Mail className="w-3.5 h-3.5 text-orange-600" />
                               <span>Resend Pass Email</span>
                             </button>
-
                             <button
                               type="button"
                               onClick={() => {
@@ -440,20 +536,30 @@ export default function AdminVisitorsPage() {
                   </td>
                 </tr>
               ))}
+              {pagedVisitors.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-6 py-12 text-center">
+                    <User className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+                    <p className="text-sm font-bold text-slate-900">No visitors found</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Registered attendees will appear here.
+                    </p>
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
 
-        {/* Mobile Stacked List */}
         <div className="md:hidden divide-y divide-slate-100 overflow-visible">
-          {filteredVisitors.map((visitor) => (
+          {pagedVisitors.map((visitor) => (
             <div key={visitor.id} className="p-4 space-y-2 relative visitor-menu-container">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="font-extrabold text-sm text-slate-900 truncate">
                     {visitor.name}
                     {visitor.revoked && (
-                      <span className="ml-1.5 text-[9px] font-bold text-red-600 bg-red-50 px-1.5 py-0.5 rounded">
+                      <span className="ml-1.5 text-[9px] font-bold text-red-600 bg-red-50 px-1.5 py-0.5 rounded whitespace-nowrap shrink-0">
                         Revoked
                       </span>
                     )}
@@ -467,8 +573,8 @@ export default function AdminVisitorsPage() {
                     visitor.type === "VIP"
                       ? "text-purple-600"
                       : visitor.type === "Standard"
-                      ? "text-blue-600"
-                      : "text-slate-500"
+                        ? "text-blue-600"
+                        : "text-slate-500"
                   }`}
                 >
                   {visitor.type}
@@ -509,7 +615,6 @@ export default function AdminVisitorsPage() {
                 </div>
               </div>
 
-              {/* Mobile Contextual Menu */}
               {activeMenuId === visitor.id && (
                 <div className="mt-2 p-2 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-left animate-in fade-in">
                   <div>
@@ -557,26 +662,36 @@ export default function AdminVisitorsPage() {
               )}
             </div>
           ))}
+          {pagedVisitors.length === 0 && (
+            <div className="py-12 text-center px-4">
+              <User className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm font-bold text-slate-900">No visitors found</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Registered attendees will appear here.
+              </p>
+            </div>
+          )}
         </div>
 
-        {/* Footer Controls with Working Pagination */}
-        <div className="px-4 sm:px-6 py-3.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-3.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-3">
           <p className="text-xs font-bold text-slate-500">
-            Page {currentPage} of 429 • Showing {filteredVisitors.length} of 42,891
+            Showing {filteredVisitors.length === 0 ? 0 : (page - 1) * pageSize + 1}-
+            {Math.min(page * pageSize, filteredVisitors.length)} of {filteredVisitors.length} visitors
           </p>
           <div className="flex gap-1.5">
             <button
               type="button"
-              disabled={currentPage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="flex items-center gap-1 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              disabled={page <= 1}
+              onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+              className="flex items-center gap-1 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-600 disabled:opacity-40 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" /> Prev
             </button>
             <button
               type="button"
-              onClick={() => setCurrentPage((p) => Math.min(429, p + 1))}
-              className="flex items-center gap-1 px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold hover:bg-orange-600 transition-colors cursor-pointer"
+              disabled={page >= totalPages}
+              onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+              className="flex items-center gap-1 px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold disabled:opacity-40 cursor-pointer"
             >
               Next <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -584,27 +699,17 @@ export default function AdminVisitorsPage() {
         </div>
       </div>
 
-      {/* 1. VISITOR DOSSIER & QR PASS MODAL */}
-      {selectedVisitorForDossier && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-md w-full p-5 sm:p-6 space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900">Attendee Dossier</h3>
-                <p className="text-xs text-slate-500 font-medium">
-                  {selectedVisitorForDossier.name} ({selectedVisitorForDossier.email})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedVisitorForDossier(null)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <Modal
+        isOpen={Boolean(selectedVisitorForDossier)}
+        onClose={() => setSelectedVisitorForDossier(null)}
+        title="Attendee Dossier"
+      >
+        {selectedVisitorForDossier && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500">
+              {selectedVisitorForDossier.name} ({selectedVisitorForDossier.email})
+            </p>
 
-            {/* QR Pass Box */}
             <div className="bg-slate-900 rounded-2xl p-4 text-white text-center space-y-2">
               <div className="w-20 h-20 bg-white rounded-xl mx-auto flex items-center justify-center text-slate-900 shadow-md">
                 <QrCode className="w-14 h-14 text-slate-900" />
@@ -665,10 +770,7 @@ export default function AdminVisitorsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  showToast(`QR Pass downloaded for ${selectedVisitorForDossier.name}`);
-                  setSelectedVisitorForDossier(null);
-                }}
+                onClick={() => downloadPass(selectedVisitorForDossier)}
                 className="px-4 py-2 bg-orange-600 text-white rounded-xl text-xs font-bold hover:bg-orange-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -676,21 +778,21 @@ export default function AdminVisitorsPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* 2. CONFIRM RESEND TICKET EMAIL MODAL */}
-      {resendConfirmVisitor && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-sm w-full p-5 sm:p-6 space-y-4 animate-in fade-in zoom-in-95">
-            <div>
-              <h3 className="text-base font-extrabold text-slate-900">Resend Ticket Pass</h3>
-              <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
-                Dispatch an updated access pass and QR code to &ldquo;{resendConfirmVisitor.email}&rdquo;?
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+      <Modal
+        isOpen={Boolean(resendConfirmVisitor)}
+        onClose={() => setResendConfirmVisitor(null)}
+        title="Resend Ticket Pass"
+        maxWidth="md"
+      >
+        {resendConfirmVisitor && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
+              Dispatch an updated access pass and QR code to &ldquo;{resendConfirmVisitor.email}&rdquo;?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-4 mt-4 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setResendConfirmVisitor(null)}
@@ -700,7 +802,7 @@ export default function AdminVisitorsPage() {
               </button>
               <button
                 type="button"
-                onClick={handleConfirmResend}
+                onClick={() => void handleResendPass()}
                 className="px-4 py-2 bg-orange-600 text-white rounded-xl text-xs font-bold hover:bg-orange-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -708,23 +810,23 @@ export default function AdminVisitorsPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* 3. CONFIRM TIER CHANGE MODAL */}
-      {tierConfirmState && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-sm w-full p-5 sm:p-6 space-y-4 animate-in fade-in zoom-in-95">
-            <div>
-              <h3 className="text-base font-extrabold text-slate-900">Change Pass Tier</h3>
-              <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
-                Are you sure you want to change &ldquo;{tierConfirmState.visitor.name}&rdquo; from{" "}
-                <span className="font-bold text-slate-700">{tierConfirmState.visitor.type}</span> to{" "}
-                <span className="font-bold text-orange-600">{tierConfirmState.newType}</span>?
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+      <Modal
+        isOpen={Boolean(tierConfirmState)}
+        onClose={() => setTierConfirmState(null)}
+        title="Change Pass Tier"
+        maxWidth="md"
+      >
+        {tierConfirmState && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
+              Are you sure you want to change &ldquo;{tierConfirmState.visitor.name}&rdquo; from{" "}
+              <span className="font-bold text-slate-700">{tierConfirmState.visitor.type}</span> to{" "}
+              <span className="font-bold text-orange-600">{tierConfirmState.newType}</span>?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-4 mt-4 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setTierConfirmState(null)}
@@ -741,25 +843,23 @@ export default function AdminVisitorsPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* 4. CONFIRM REVOKE / REACTIVATE MODAL */}
-      {revokeConfirmVisitor && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-sm w-full p-5 sm:p-6 space-y-4 animate-in fade-in zoom-in-95">
-            <div>
-              <h3 className="text-base font-extrabold text-slate-900">
-                {revokeConfirmVisitor.revoked ? "Reactivate Pass" : "Revoke Access Pass"}
-              </h3>
-              <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
-                {revokeConfirmVisitor.revoked
-                  ? `Are you sure you want to restore access for "${revokeConfirmVisitor.name}"? Their pass will become valid immediately.`
-                  : `Are you sure you want to revoke the pass for "${revokeConfirmVisitor.name}"? They will be barred from entry until reactivated.`}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+      <Modal
+        isOpen={Boolean(revokeConfirmVisitor)}
+        onClose={() => setRevokeConfirmVisitor(null)}
+        title={revokeConfirmVisitor?.revoked ? "Reactivate Pass" : "Revoke Access Pass"}
+        maxWidth="md"
+      >
+        {revokeConfirmVisitor && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
+              {revokeConfirmVisitor.revoked
+                ? `Are you sure you want to restore access for "${revokeConfirmVisitor.name}"? Their pass will become valid immediately.`
+                : `Are you sure you want to revoke the pass for "${revokeConfirmVisitor.name}"? They will be barred from entry until reactivated.`}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-4 mt-4 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setRevokeConfirmVisitor(null)}
@@ -780,8 +880,8 @@ export default function AdminVisitorsPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

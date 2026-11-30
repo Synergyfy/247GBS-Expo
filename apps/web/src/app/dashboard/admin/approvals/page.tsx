@@ -15,6 +15,8 @@ import {
   X
 } from "lucide-react";
 import Modal from "@/app/component/Modal";
+import { adminApi, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
 interface EventSubmission {
   id: string;
@@ -32,71 +34,47 @@ interface EventSubmission {
   rejectionReason?: string;
 }
 
-const INITIAL_EVENTS: EventSubmission[] = [
-  {
-    id: "EVT-101",
-    title: "Annual Tech Symposium 2026",
-    host: "Global Tech Corp",
-    format: "Digital Expo",
-    tickets: "VIP Pass, General Access",
-    price: "£0 - £250",
-    submitted: "1h ago",
-    description:
-      "A comprehensive 24/7 digital showcase of enterprise AI, cloud infrastructure, and live product demos for UK and international buyers.",
-    capacity: 5000,
-    category: "Technology",
-    location: "Virtual Main Hall A",
-    status: "Pending"
-  },
-  {
-    id: "EVT-102",
-    title: "Summer Sustainable Fashion Week",
-    host: "Urban Threads Co.",
-    format: "Hybrid",
-    tickets: "Runway VIP, Standard",
-    price: "£45 - £120",
-    submitted: "3h ago",
-    description:
-      "Experience the latest trends in ethical and digital fashion. Featuring top UK designers, 3D booth showcases, and live buyer Q&A sessions.",
-    capacity: 2000,
-    category: "Fashion & Retail",
-    location: "Hybrid Venue B • London",
-    status: "Pending"
-  },
-  {
-    id: "EVT-103",
-    title: "FinTech Cross-Border Trade Workshop",
-    host: "Apex Financial Systems",
-    format: "Workshop",
-    tickets: "Executive Tier, Standard",
-    price: "£75 - £199",
-    submitted: "5h ago",
-    description:
-      "Interactive workshop covering multi-currency escrow settlements, B2B trade financing, and automated compliance workflows.",
-    capacity: 800,
-    category: "Fintech",
-    location: "Virtual Auditorium 2",
-    status: "Pending"
-  },
-  {
-    id: "EVT-104",
-    title: "Clean Energy & Grid Innovation Summit",
-    host: "GreenEnergy Pro",
-    format: "Webinar",
-    tickets: "Season Pass Included",
-    price: "£25 - £90",
-    submitted: "1d ago",
-    description:
-      "Keynote presentations and live technical demonstrations of commercial solar microgrids and battery storage solutions.",
-    capacity: 3500,
-    category: "Sustainability",
-    location: "Virtual Hall C",
-    status: "Approved"
+function textValue(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
   }
-];
+  return fallback;
+}
+
+function numberValue(item: PlatformItem, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function mapApproval(item: PlatformItem): EventSubmission {
+  const status = item.status.toUpperCase();
+  return {
+    id: item.id,
+    title: textValue(item, ["title", "name", "eventName"], "Untitled event"),
+    host: textValue(item, ["host", "businessName", "organizer", "ownerId"], "Unknown host"),
+    format: (textValue(item, ["format"], "Digital Expo") as EventSubmission["format"]),
+    tickets: textValue(item, ["ticketTemplate", "template", "tickets"], "Standard"),
+    price: textValue(item, ["price", "ticketPrice"], "Free"),
+    submitted: item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "—",
+    description: textValue(item, ["description", "details"], "No description provided."),
+    capacity: numberValue(item, ["capacity", "attendees"]),
+    category: textValue(item, ["category", "eventType"], "General"),
+    location: textValue(item, ["location", "venue"], "Digital Hall"),
+    status: status === "APPROVED" ? "Approved" : status === "REJECTED" ? "Rejected" : "Pending"
+  };
+}
 
 export default function ApprovalQueuePage() {
-  const [events, setEvents] = useState<EventSubmission[]>(INITIAL_EVENTS);
+  const approvalsResource = useApiResource<PlatformItem[]>("/admin/approvals/pending");
   const [statusFilter, setStatusFilter] = useState<"All" | "Pending" | "Approved" | "Rejected">("All");
   const [searchTerm, setSearchTerm] = useState("");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest" | "capacity">("newest");
@@ -106,7 +84,9 @@ export default function ApprovalQueuePage() {
   const [isRejecting, setIsRejecting] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
   const [loading, setLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
+  const events = (approvalsResource.data ?? []).map(mapApproval);
   const filteredEvents = events
     .filter((e) => {
       const matchesStatus = statusFilter === "All" || e.status === statusFilter;
@@ -124,38 +104,41 @@ export default function ApprovalQueuePage() {
       return a.id.localeCompare(b.id);
     });
 
-  const handleApprove = () => {
-    if (!selectedEvent) return;
-    setLoading(true);
-    setTimeout(() => {
-      setEvents((prev) =>
-        prev.map((ev) =>
-          ev.id === selectedEvent.id ? { ...ev, status: "Approved", rejectionReason: undefined } : ev
-        )
-      );
-      setLoading(false);
-      setShowEventModal(false);
-      setSelectedEvent(null);
-    }, 600);
+  const closeModal = () => {
+    setShowEventModal(false);
+    setSelectedEvent(null);
+    setIsRejecting(false);
+    setRejectionReason("");
   };
 
-  const handleRejectSubmit = () => {
+  const handleApprove = async () => {
+    if (!selectedEvent) return;
+    setLoading(true);
+    setActionError(null);
+    try {
+      await adminApi.approve(selectedEvent.id);
+      await approvalsResource.reload();
+      closeModal();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Approval failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRejectSubmit = async () => {
     if (!selectedEvent || !rejectionReason.trim()) return;
     setLoading(true);
-    setTimeout(() => {
-      setEvents((prev) =>
-        prev.map((ev) =>
-          ev.id === selectedEvent.id
-            ? { ...ev, status: "Rejected", rejectionReason: rejectionReason.trim() }
-            : ev
-        )
-      );
+    setActionError(null);
+    try {
+      await adminApi.reject(selectedEvent.id);
+      await approvalsResource.reload();
+      closeModal();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Rejection failed");
+    } finally {
       setLoading(false);
-      setShowEventModal(false);
-      setSelectedEvent(null);
-      setIsRejecting(false);
-      setRejectionReason("");
-    }, 600);
+    }
   };
 
   const openModerationModal = (ev: EventSubmission) => {
@@ -175,6 +158,11 @@ export default function ApprovalQueuePage() {
         <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
           Moderate business event submissions, ticket pricing caps, and hall allocations.
         </p>
+        {(approvalsResource.error || actionError) && (
+          <p className="text-[11px] font-medium text-red-600 mt-1">
+            {actionError || approvalsResource.error}
+          </p>
+        )}
       </div>
 
       {/* Filter Tabs (Peeping Horizontal Scroll) & Search Toolbar */}
@@ -232,7 +220,7 @@ export default function ApprovalQueuePage() {
           </div>
           <select
             value={sortOrder}
-            onChange={(e) => setSortOrder(e.target.value as any)}
+            onChange={(e) => setSortOrder(e.target.value as "newest" | "oldest" | "capacity")}
             className="px-2.5 py-2 bg-white border border-slate-200/80 rounded-xl outline-none text-[11px] font-bold text-slate-700 shrink-0 shadow-2xs"
           >
             <option value="newest">Newest First</option>
@@ -395,12 +383,7 @@ export default function ApprovalQueuePage() {
       <Modal
         isOpen={showEventModal}
         onClose={() => {
-          if (!loading) {
-            setShowEventModal(false);
-            setSelectedEvent(null);
-            setIsRejecting(false);
-            setRejectionReason("");
-          }
+          if (!loading) closeModal();
         }}
         title="Event Moderation Dossier"
       >

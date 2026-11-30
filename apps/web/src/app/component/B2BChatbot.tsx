@@ -38,22 +38,6 @@ export default function B2BChatbot({ isOpen, onClose, eventName, organizer }: B2
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     };
 
-    useEffect(() => {
-        if (isOpen && messages.length === 0) {
-            setIsTyping(true);
-            setTimeout(() => {
-                const initialMessage: Message = {
-                    id: "1",
-                    text: `Hello! I'm the B2B Concierge for ${eventName}. I'm here to help you explore exhibition opportunities. How can I assist you today?`,
-                    sender: 'bot',
-                    timestamp: new Date()
-                };
-                setMessages([initialMessage]);
-                setIsTyping(false);
-            }, 1000);
-        }
-    }, [isOpen, eventName]);
-
     useEffect(scrollToBottom, [messages, isTyping]);
 
     const handleSend = async () => {
@@ -70,22 +54,10 @@ export default function B2BChatbot({ isOpen, onClose, eventName, organizer }: B2
         setInputText("");
         setIsTyping(true);
 
-        // Simulate B2B Logic Responses
         setTimeout(() => {
-            let botResponse = "That's a great question. Let me check the availability for you.";
-
-            const lowerInput = inputText.toLowerCase();
-            if (lowerInput.includes("price") || lowerInput.includes("cost") || lowerInput.includes("booth")) {
-                botResponse = `Standard booths for ${eventName} start at £500. Would you like me to send you the full pricing catalog and floor plan?`;
-            } else if (lowerInput.includes("media") || lowerInput.includes("kit") || lowerInput.includes("brochure")) {
-                botResponse = `Absolutely! I can generate a custom media kit for you based on your industry. You can also download the general version from your dashboard.`;
-            } else if (lowerInput.includes("audience") || lowerInput.includes("demographics")) {
-                botResponse = `${eventName} expects over 50,000 professional attendees from the tech and retail sectors. 40% are C-suite executives.`;
-            }
-
             const botMsg: Message = {
                 id: (Date.now() + 1).toString(),
-                text: botResponse,
+                text: "Support is unavailable right now. Please try again later.",
                 sender: 'bot',
                 timestamp: new Date()
             };
@@ -119,9 +91,9 @@ export default function B2BChatbot({ isOpen, onClose, eventName, organizer }: B2
                                 </div>
                                 <div>
                                     <h3 className="font-black text-sm uppercase tracking-tighter">B2B Concierge</h3>
-                                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest flex items-center gap-1">
-                                        <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-                                        Inquiring for {eventName}
+                                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest flex items-center gap-1 whitespace-nowrap shrink-0">
+                                        <div className="w-1.5 h-1.5 bg-slate-400 rounded-full shrink-0" />
+                                        {eventName || "Event"}
                                     </p>
                                 </div>
                             </div>
@@ -134,26 +106,30 @@ export default function B2BChatbot({ isOpen, onClose, eventName, organizer }: B2
                         </div>
 
                         {/* Chat Area */}
-                        <div className="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar bg-slate-50">
-                            {messages.map((msg) => (
-                                <div
-                                    key={msg.id}
-                                    className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
-                                >
-                                    <div className={`flex gap-3 max-w-[85%] ${msg.sender === 'user' ? 'flex-row-reverse' : ''}`}>
-                                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${msg.sender === 'user' ? 'bg-slate-900 text-white' : 'bg-orange-600 text-white shadow-md'
-                                            }`}>
-                                            {msg.sender === 'user' ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
-                                        </div>
-                                        <div className={`p-4 rounded-[1.5rem] text-sm font-medium shadow-sm leading-relaxed ${msg.sender === 'user'
-                                                ? 'bg-slate-900 text-white rounded-tr-none'
-                                                : 'bg-white text-slate-700 rounded-tl-none border border-slate-100'
-                                            }`}>
-                                            {msg.text}
+                        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-6 custom-scrollbar bg-slate-50">
+                            {messages.length === 0 ? (
+                                <p className="py-10 text-center text-[11px] text-slate-400">No messages yet</p>
+                            ) : (
+                                messages.map((msg) => (
+                                    <div
+                                        key={msg.id}
+                                        className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+                                    >
+                                        <div className={`flex gap-3 max-w-[85%] ${msg.sender === 'user' ? 'flex-row-reverse' : ''}`}>
+                                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${msg.sender === 'user' ? 'bg-slate-900 text-white' : 'bg-orange-600 text-white shadow-md'
+                                                }`}>
+                                                {msg.sender === 'user' ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
+                                            </div>
+                                            <div className={`p-4 rounded-[1.5rem] text-sm font-medium shadow-sm leading-relaxed ${msg.sender === 'user'
+                                                    ? 'bg-slate-900 text-white rounded-tr-none'
+                                                    : 'bg-white text-slate-700 rounded-tl-none border border-slate-100'
+                                                }`}>
+                                                {msg.text}
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
-                            ))}
+                                ))
+                            )}
                             {isTyping && (
                                 <div className="flex justify-start">
                                     <div className="flex gap-3">
@@ -179,7 +155,6 @@ export default function B2BChatbot({ isOpen, onClose, eventName, organizer }: B2
                                         key={i}
                                         onClick={() => {
                                             setInputText(action.label);
-                                            // Optional: trigger auto-send
                                         }}
                                         className="flex items-center gap-2 px-3 py-1.5 bg-orange-50 text-orange-600 rounded-full text-[10px] font-black uppercase tracking-tighter hover:bg-orange-600 hover:text-white transition-all border border-orange-100"
                                     >
@@ -206,7 +181,7 @@ export default function B2BChatbot({ isOpen, onClose, eventName, organizer }: B2
                             </div>
                             <p className="text-[9px] text-slate-400 mt-4 text-center font-bold uppercase tracking-widest flex items-center justify-center gap-2">
                                 <Sparkles className="w-3 h-3 text-orange-400" />
-                                AI-Powered Exhibitor Support
+                                Support is unavailable
                             </p>
                         </div>
                     </motion.div>

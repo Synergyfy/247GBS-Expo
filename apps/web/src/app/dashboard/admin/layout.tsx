@@ -5,8 +5,11 @@ import { useSearchParams } from "next/navigation";
 import AdminSidebar from "../../component/AdminSidebar";
 import AdminMobileNav from "../../component/AdminMobileNav";
 import DashboardHeader from "../../component/DashboardHeader";
+import { getStoredUser } from "@/lib/auth";
+import { useRequireAuth } from "@/lib/useRequireAuth";
 
 function AdminLayoutContent({ children }: { children: React.ReactNode }) {
+    const ready = useRequireAuth(["admin"]);
     const searchParams = useSearchParams();
     const isInitiallyCollapsed = searchParams?.get('collapsed') === 'true';
     const [isSidebarOpen, setIsSidebarOpen] = useState(!isInitiallyCollapsed);
@@ -16,6 +19,21 @@ function AdminLayoutContent({ children }: { children: React.ReactNode }) {
             setIsSidebarOpen(false);
         }
     }, [searchParams]);
+
+    const storedUser = ready ? getStoredUser() : null;
+    const displayName = storedUser?.name || "Administrator";
+    const displayRole = storedUser?.role || "admin";
+    const initials = displayName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0])
+        .join("")
+        .toUpperCase() || "A";
+
+    if (!ready) {
+        return <div className="min-h-screen bg-slate-100" />;
+    }
 
     return (
         <div className="min-h-screen bg-slate-100 flex font-sans relative overflow-x-clip max-w-full">
@@ -29,10 +47,10 @@ function AdminLayoutContent({ children }: { children: React.ReactNode }) {
             <main className={`flex-1 min-w-0 w-full max-w-full overflow-x-clip transition-all duration-300 ${isSidebarOpen ? 'lg:ml-64' : 'lg:ml-20'} ml-0 relative min-h-screen flex flex-col`}>
                 <DashboardHeader
                     user={{
-                        name: "Super Admin",
-                        role: "Platform Authority",
-                        email: "admin@247gbs.com",
-                        initials: "SA"
+                        name: displayName,
+                        role: displayRole,
+                        email: storedUser?.email || "",
+                        initials
                     }}
                     searchPlaceholder="Search platform logs, users, or events..."
                     dashboardType="admin"

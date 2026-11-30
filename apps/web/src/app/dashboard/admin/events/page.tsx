@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import Modal from "@/app/component/Modal";
+import { api, type ExpoApiEvent } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
 interface AdminEvent {
   id: string;
@@ -39,7 +41,44 @@ interface AdminEvent {
   description: string;
 }
 
+function mapEvent(item: ExpoApiEvent): AdminEvent {
+  const category = (item.category || "").toLowerCase();
+  const organizer = (item.organizer || "").toLowerCase();
+  const type: AdminEvent["type"] =
+    category.includes("national") || organizer.includes("247gbs")
+      ? "national"
+      : organizer.includes("business") || organizer.includes("exhibitor")
+        ? "business"
+        : "platform";
+  const rawStatus = (item.status || "").toUpperCase();
+  const status: AdminEvent["status"] =
+    rawStatus === "PUBLISHED"
+      ? "Published"
+      : rawStatus === "DRAFT"
+        ? "Draft"
+        : rawStatus === "COMPLETED"
+          ? "Completed"
+          : "Planned";
+  const amount = Number(item.price);
+
+  return {
+    id: item.id,
+    title: item.name,
+    type,
+    typeLabel: type === "national" ? "National Expo" : type === "business" ? "Business-Led" : "Platform-Led",
+    organizer: item.organizer || "247GBS Platform",
+    date: item.startDate ? new Date(item.startDate).toLocaleDateString() : "—",
+    location: item.location || (item.format === "virtual" ? "Virtual Expo" : "Digital Expo Hall"),
+    attendees: item.reviews ?? 0,
+    capacity: item.capacity ?? 0,
+    pricing: Number.isFinite(amount) && amount > 0 ? `£${amount.toLocaleString()}` : "Free",
+    status,
+    description: item.description || ""
+  };
+}
+
 export default function AdminEventsPage() {
+  const eventsResource = useApiResource<ExpoApiEvent[]>("/event");
   const [activeTab, setActiveTab] = useState<"all" | "national" | "platform" | "business">("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [rulesExpanded, setRulesExpanded] = useState(false);
@@ -47,80 +86,9 @@ export default function AdminEventsPage() {
     type: "publish" | "unpublish" | "delete";
     event: AdminEvent;
   } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const [events, setEvents] = useState<AdminEvent[]>([
-    {
-      id: "nat-1",
-      title: "Autumn Digital Expo 2026 (Flagship)",
-      type: "national",
-      typeLabel: "National Expo",
-      organizer: "247GBS Central",
-      date: "Oct 10 – Oct 19, 2026",
-      location: "UK Platform-Wide Hybrid",
-      attendees: 1240,
-      capacity: 2500,
-      pricing: "£75 Access Pass",
-      status: "Published",
-      description: "Platform-wide flagship seasonal exhibition featuring live exhibitor pavilions and masterclasses."
-    },
-    {
-      id: "nat-2",
-      title: "Winter Frost & Fire Tech Summit 2026",
-      type: "national",
-      typeLabel: "National Expo",
-      organizer: "247GBS Central",
-      date: "Dec 05 – Dec 14, 2026",
-      location: "ExCeL London & Virtual",
-      attendees: 0,
-      capacity: 3000,
-      pricing: "£75 Access Pass",
-      status: "Planned",
-      description: "End-of-year seasonal climax bringing together UK enterprises and digital commerce innovators."
-    },
-    {
-      id: "plat-1",
-      title: "247GBS Merchant Onboarding & Selling Masterclass",
-      type: "platform",
-      typeLabel: "Platform-Led Workshop",
-      organizer: "247GBS Academy",
-      date: "Nov 24, 2026 • 14:00 GMT",
-      location: "Live Stream & Interactive Q&A",
-      attendees: 340,
-      capacity: 500,
-      pricing: "Free (100% Platform Sponsored)",
-      status: "Published",
-      description: "Official 247GBS training on optimizing digital booths, MCOM Mall product linking, and sales conversion."
-    },
-    {
-      id: "plat-2",
-      title: "AI Integration & Automated Checkout Demonstration",
-      type: "platform",
-      typeLabel: "Platform-Led Demonstration",
-      organizer: "247GBS Tech Team",
-      date: "Dec 02, 2026 • 11:00 GMT",
-      location: "Virtual Main Hall",
-      attendees: 185,
-      capacity: 300,
-      pricing: "Free for Registered Members",
-      status: "Published",
-      description: "Live demonstration of new Stripe & PayPal Sandbox flows and autonomous inventory replication."
-    },
-    {
-      id: "biz-1",
-      title: "Enterprise Cloud Hub X1 Product Drop",
-      type: "business",
-      typeLabel: "Business-Led Showcase",
-      organizer: "Acme Cloud Corp",
-      date: "Nov 28, 2026 • 16:00 GMT",
-      location: "Booth Pavilion 4",
-      attendees: 215,
-      capacity: 250,
-      pricing: "£25.00 Ticket Bundle",
-      status: "Published",
-      description: "Live hardware demonstration of new failover routers with exclusive MCOM Mall bundle discounts."
-    }
-  ]);
-
+  const events = (eventsResource.data ?? []).map(mapEvent);
   const filteredEvents = events.filter((e) => {
     const matchesTab = activeTab === "all" || e.type === activeTab;
     const matchesSearch =
@@ -129,6 +97,24 @@ export default function AdminEventsPage() {
       e.location.toLowerCase().includes(searchTerm.toLowerCase());
     return matchesTab && matchesSearch;
   });
+
+  const handleConfirm = async () => {
+    if (!confirmAction) return;
+    setActionError(null);
+    try {
+      if (confirmAction.type === "delete") {
+        await api.delete(`/event/${confirmAction.event.id}`);
+      } else {
+        await api.patch(`/event/${confirmAction.event.id}`, {
+          status: confirmAction.type === "publish" ? "PUBLISHED" : "DRAFT"
+        });
+      }
+      await eventsResource.reload();
+      setConfirmAction(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Event update failed");
+    }
+  };
 
   return (
     <div className="max-w-7xl mx-auto space-y-4 sm:space-y-5">
@@ -141,6 +127,9 @@ export default function AdminEventsPage() {
           <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
             Create 247GBS Platform-led workshops, orchestrate National Expos, and oversee business-hosted events.
           </p>
+          {(eventsResource.error || actionError) && (
+            <p className="text-[11px] font-medium text-red-600 mt-1">{actionError || eventsResource.error}</p>
+          )}
         </div>
 
         {/* Header Action Buttons */}
@@ -173,7 +162,7 @@ export default function AdminEventsPage() {
           ].map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
+              onClick={() => setActiveTab(tab.id as "all" | "national" | "platform" | "business")}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                 activeTab === tab.id
                   ? "bg-slate-900 text-white shadow-xs font-extrabold"
@@ -303,6 +292,15 @@ export default function AdminEventsPage() {
             </div>
           </div>
         ))}
+        {filteredEvents.length === 0 && (
+          <div className="bg-white rounded-xl border border-dashed border-slate-200 py-12 px-4 text-center">
+            <Calendar className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+            <p className="text-sm font-bold text-slate-900">No events found</p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Published, planned, and draft events will appear here.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Collapsible Commission & Package Rules Card */}
@@ -320,7 +318,7 @@ export default function AdminEventsPage() {
                 Exhibitor Package & Commission Rules
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
-                PAYG 12.5% • Yearly PRO 5% • Avg. Merchant Fee £215
+                PAYG 12.5% • Yearly PRO 5%
               </p>
             </div>
           </div>
@@ -414,19 +412,7 @@ export default function AdminEventsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (confirmAction.type === "delete") {
-                    setEvents((prev) => prev.filter((item) => item.id !== confirmAction.event.id));
-                  } else {
-                    const newStatus = confirmAction.type === "publish" ? "Published" : "Draft";
-                    setEvents((prev) =>
-                      prev.map((item) =>
-                        item.id === confirmAction.event.id ? { ...item, status: newStatus } : item
-                      )
-                    );
-                  }
-                  setConfirmAction(null);
-                }}
+                onClick={handleConfirm}
                 className={`px-4 py-2 text-xs font-bold uppercase tracking-wider text-white rounded-lg transition-all shadow-xs cursor-pointer ${
                   confirmAction.type === "delete"
                     ? "bg-red-600 hover:bg-red-700"

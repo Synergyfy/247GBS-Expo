@@ -35,14 +35,10 @@ export async function POST(req: NextRequest) {
     const numericAmount = (Number(amount) || 19).toFixed(2);
 
     if (!PAYPAL_CLIENT_ID || !PAYPAL_CLIENT_SECRET) {
-      // Graceful fallback for preview/sandbox deployment where PayPal keys are not yet added
-      const mockOrderId = `PAYPAL_MOCK_${Date.now()}`;
-      return NextResponse.json({
-        url: `${origin}/tickets?step=4&gateway=paypal&status=success&orderId=${mockOrderId}`,
-        orderId: mockOrderId,
-        status: "APPROVED",
-        sandbox: true,
-      });
+      return NextResponse.json(
+        { error: "PayPal checkout is unavailable." },
+        { status: 503 }
+      );
     }
 
     const accessToken = await getPayPalAccessToken();

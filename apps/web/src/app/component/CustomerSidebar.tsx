@@ -18,9 +18,10 @@ import { clearStoredUser } from "@/lib/auth";
 interface SidebarProps {
   isOpen: boolean;
   setIsOpen: (isOpen: boolean) => void;
+  user: { name: string; email: string; initials: string };
 }
 
-export default function CustomerSidebar({ isOpen, setIsOpen }: SidebarProps) {
+export default function CustomerSidebar({ isOpen, setIsOpen, user }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
 
@@ -188,13 +189,13 @@ export default function CustomerSidebar({ isOpen, setIsOpen }: SidebarProps) {
       <div className="p-3 border-t border-slate-100 shrink-0 space-y-2.5">
         <div className={`flex items-center ${isOpen ? "gap-2.5 px-1" : "justify-center"}`}>
           <div className="w-8 h-8 rounded-full bg-orange-100 flex items-center justify-center text-orange-700 font-bold text-xs shrink-0">
-            JD
+            {user.initials}
           </div>
           {isOpen && (
             <div className="flex flex-col min-w-0 overflow-hidden">
-              <span className="font-bold text-slate-900 text-xs truncate">John Doe</span>
+              <span className="font-bold text-slate-900 text-xs truncate">{user.name}</span>
               <span className="text-[10px] text-orange-600 font-bold uppercase truncate">
-                VIP Pass Holder
+                {user.email || "Visitor"}
               </span>
             </div>
           )}

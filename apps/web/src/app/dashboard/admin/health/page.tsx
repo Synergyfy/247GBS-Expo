@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Activity,
   Database,
@@ -11,71 +11,110 @@ import {
   Download,
   X
 } from "lucide-react";
+import { useApiResource } from "@/lib/useApiResource";
+import type { PlatformItem } from "@/lib/api";
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = "—"): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function formatDate(value: unknown): string {
+  if (typeof value !== "string") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function auditLine(record: PlatformItem): string {
+  const source = record as Record<string, unknown>;
+  const action = readText(source, ["action", "event", "title"], record.key ?? "audit");
+  const actor = readText(source, ["actor", "user", "email"], "System");
+  return `${formatDate(record.createdAt)} | ${action} | ${actor} | ${record.id}`;
+}
 
 export default function SystemHealthPage() {
+  const healthResource = useApiResource<Record<string, unknown>>("/admin/health");
+  const auditResource = useApiResource<PlatformItem[]>("/admin/audit-logs");
   const [activeTab, setActiveTab] = useState("overview");
   const [showConsoleModal, setShowConsoleModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const handleExportLogs = () => {
-    const content = [
-      "247GBS DIGITAL EXPO — SYSTEM TELEMETRY & AUDIT LOGS",
-      `Generated: ${new Date().toISOString()}`,
-      "===================================================",
-      "[OK] API Latency: 42ms (Optimal)",
-      "[OK] DB Clusters: Healthy (99.99% Uptime)",
-      "[OK] CHS Gateway: Active (Primary Connected)",
-      "[OK] CPU Load: 14% (Stable)"
-    ].join("\n");
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `247GBS-Health-Logs-${Date.now()}.log`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setToastMsg("System telemetry logs exported!");
-    setTimeout(() => setToastMsg(null), 3000);
-  };
+  const health = healthResource.data ?? {};
+  const audits = useMemo(() => auditResource.data ?? [], [auditResource.data]);
 
   const healthStats = [
     {
       label: "API Latency",
-      value: "42ms",
-      statusText: "Optimal",
+      value: readText(health, ["latencyMs", "apiLatency"], "—"),
+      statusText: readText(health, ["status"], "No telemetry"),
       statusColor: "text-emerald-600",
       icon: Activity,
-      iconColor: "text-emerald-600"
+      iconColor: "text-orange-600",
     },
     {
       label: "DB Clusters",
-      value: "Healthy",
-      statusText: "99.99% Uptime",
-      statusColor: "text-emerald-600",
+      value: readText(health, ["database", "dbStatus"], "—"),
+      statusText: readText(health, ["dbStatus"], "Database status"),
+      statusColor: "text-slate-400",
       icon: Database,
-      iconColor: "text-emerald-600"
+      iconColor: "text-orange-600",
     },
     {
       label: "CHS Gateway",
-      value: "Active",
-      statusText: "Primary Connected",
-      statusColor: "text-emerald-600",
+      value: readText(health, ["gateway", "chsGateway"], readText(health, ["status"], "—")),
+      statusText: readText(health, ["gatewayStatus"], "Gateway status"),
+      statusColor: "text-slate-400",
       icon: Globe,
-      iconColor: "text-emerald-600"
+      iconColor: "text-orange-600",
     },
     {
       label: "CPU Load",
-      value: "14%",
-      statusText: "Stable",
-      statusColor: "text-blue-600",
+      value: readText(health, ["cpuLoad", "cpu"], "—"),
+      statusText: formatDate(health.timestamp),
+      statusColor: "text-slate-400",
       icon: Cpu,
-      iconColor: "text-blue-600"
-    }
+      iconColor: "text-orange-600",
+    },
   ];
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 3000);
+  };
+
+  const handleExportLogs = () => {
+    const lines = [
+      "247GBS DIGITAL EXPO — SYSTEM TELEMETRY & AUDIT LOGS",
+      `Generated: ${new Date().toISOString()}`,
+      "===================================================",
+      JSON.stringify(health, null, 2),
+      ...audits.map(auditLine),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `247GBS-Health-Logs-${Date.now()}.log`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast("Telemetry export downloaded");
+  };
+
+  const error = healthResource.error ?? auditResource.error;
 
   return (
     <div className="space-y-5 sm:space-y-6 max-w-7xl mx-auto">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
@@ -105,18 +144,17 @@ export default function SystemHealthPage() {
         </div>
       </div>
 
-      {/* Horizontal Scrollable Tabs */}
       <div className="flex gap-5 sm:gap-8 border-b border-slate-200 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
         {[
           { id: "overview", label: "Health Overview", icon: <Activity className="w-4 h-4" /> },
           { id: "audits", label: "Audit Stream", icon: <History className="w-4 h-4" /> },
-          { id: "infrastructure", label: "Infrastructure", icon: <Database className="w-4 h-4" /> }
+          { id: "infrastructure", label: "Infrastructure", icon: <Database className="w-4 h-4" /> },
         ].map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`pb-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-all relative flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`pb-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-all relative flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === tab.id ? "text-orange-600" : "text-slate-400 hover:text-slate-900"
             }`}
           >
@@ -129,10 +167,11 @@ export default function SystemHealthPage() {
         ))}
       </div>
 
+      {error && <p className="text-xs font-bold text-red-600">{error}</p>}
+
       <div>
         {activeTab === "overview" && (
           <div className="space-y-5 sm:space-y-6">
-            {/* Horizontal Scroll Health Cards on Mobile (Peeping Card + Dot Slider) */}
             <div>
               <div className="flex lg:grid lg:grid-cols-4 gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
                 {healthStats.map((stat, i) => {
@@ -148,7 +187,7 @@ export default function SystemHealthPage() {
                         </span>
                         <IconComponent className={`w-3.5 h-3.5 ${stat.iconColor} shrink-0`} />
                       </div>
-                      <h3 className="text-base sm:text-lg lg:text-xl font-extrabold text-slate-900 leading-none">
+                      <h3 className="text-base sm:text-lg lg:text-xl font-extrabold text-slate-900 leading-none truncate">
                         {stat.value}
                       </h3>
                       <p className={`text-[10px] sm:text-[11px] font-bold mt-0.5 truncate ${stat.statusColor}`}>
@@ -158,7 +197,6 @@ export default function SystemHealthPage() {
                   );
                 })}
               </div>
-              {/* Mobile Slider Dots Indicator */}
               <div className="flex items-center justify-center gap-1.5 mt-2 lg:hidden">
                 <span className="w-4 h-1 rounded-full bg-orange-600" />
                 <span className="w-1.5 h-1 rounded-full bg-slate-300" />
@@ -167,79 +205,71 @@ export default function SystemHealthPage() {
               </div>
             </div>
 
-            {/* Real-Time Audit Log Stream */}
             <div className="bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-800 shadow-lg overflow-hidden">
               <div className="p-4 sm:p-6 border-b border-white/10 flex justify-between items-center bg-white/5">
                 <h3 className="text-sm sm:text-base font-extrabold text-white uppercase tracking-tight">
                   Real-Time Telemetry Stream
                 </h3>
-                <span className="text-orange-400 text-[10px] font-black uppercase tracking-wider">
-                  Live Stream
+                <span className="text-slate-400 text-[10px] font-black uppercase tracking-wider whitespace-nowrap shrink-0">
+                  {audits.length} events
                 </span>
               </div>
-              <div className="p-4 sm:p-6 font-mono text-xs divide-y divide-white/10">
-                {[
-                  {
-                    time: "15:42:01",
-                    role: "ADMIN-01",
-                    action: "Release Settlement",
-                    target: "Global Tech",
-                    status: "LOGGED"
-                  },
-                  {
-                    time: "15:40:12",
-                    role: "SYS-AUTO",
-                    action: "CHS Identity Sync",
-                    target: "Urban Threads",
-                    status: "PASSED"
-                  },
-                  {
-                    time: "15:38:45",
-                    role: "ADMIN-04",
-                    action: "Template Update",
-                    target: "VIP Pass",
-                    status: "ENFORCED"
-                  },
-                  {
-                    time: "15:35:22",
-                    role: "ADMIN-01",
-                    action: "Event Approved",
-                    target: "Tech Symposium",
-                    status: "PUBLISHED"
-                  }
-                ].map((log, i) => (
-                  <div
-                    key={i}
-                    className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-slate-400 hover:text-white transition-colors"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-slate-500 shrink-0">[{log.time}]</span>
-                      <span className="text-orange-400 font-bold shrink-0">{log.role}</span>
-                      <span className="truncate">
-                        {log.action} • {log.target}
-                      </span>
+              {audits.length > 0 ? (
+                <div className="divide-y divide-white/10 font-mono text-[11px] text-slate-300">
+                  {audits.slice(0, 10).map((record) => (
+                    <div key={record.id} className="px-4 sm:px-6 py-3 break-all">
+                      {auditLine(record)}
                     </div>
-                    <span className="text-emerald-400 font-bold text-[10px] shrink-0">
-                      {log.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-8 text-center font-mono text-xs text-slate-400">
+                  <Terminal className="w-7 h-7 text-slate-600 mx-auto mb-2" />
+                  <p className="font-sans text-sm font-bold text-white">No telemetry available</p>
+                  <p className="font-sans text-[11px] text-slate-500 mt-0.5">
+                    {auditResource.loading ? "Loading audit stream..." : "Events will appear here once streaming starts."}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         )}
 
         {activeTab !== "overview" && (
-          <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 p-8 sm:p-14 text-center">
-            <div className="w-12 h-12 bg-orange-50 rounded-2xl flex items-center justify-center mx-auto mb-3">
-              <History className="w-6 h-6 text-orange-600" />
-            </div>
-            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 mb-1 uppercase tracking-tight">
-              Module Telemetry: {activeTab}
+          <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs p-4 sm:p-6">
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 mb-3 uppercase tracking-tight">
+              {activeTab === "audits" ? "Audit Stream" : "Infrastructure Snapshot"}
             </h3>
-            <p className="text-xs sm:text-sm text-slate-500 max-w-sm mx-auto font-medium">
-              Deep forensic tools and regional infrastructure clusters are online and reporting healthy status.
-            </p>
+            {activeTab === "audits" ? (
+              audits.length > 0 ? (
+                <div className="divide-y divide-slate-100">
+                  {audits.map((record) => (
+                    <div key={record.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-900 break-all">{auditLine(record)}</p>
+                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-600 whitespace-nowrap shrink-0">
+                        {record.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">No audit records available.</p>
+              )
+            ) : (
+              <div className="space-y-2">
+                {Object.entries(health).map(([key, value]) => (
+                  <div key={key} className="py-2 border-b border-slate-100 last:border-0 flex items-center justify-between gap-3">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">{key}</span>
+                    <span className="text-xs font-extrabold text-slate-900 break-all text-right">
+                      {typeof value === "object" ? JSON.stringify(value) : String(value)}
+                    </span>
+                  </div>
+                ))}
+                {Object.keys(health).length === 0 && (
+                  <p className="text-xs text-slate-500">No infrastructure telemetry available.</p>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -261,23 +291,30 @@ export default function SystemHealthPage() {
               <button
                 type="button"
                 onClick={() => setShowConsoleModal(false)}
-                className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center"
+                className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 font-mono text-[11px] space-y-1.5 max-h-72 overflow-y-auto text-emerald-300">
-              <p>[15:42:01] INFO  CHS Gateway heartbeat OK (latency: 38ms)</p>
-              <p>[15:42:05] INFO  MCOM Mall Product Feed synced (4 active items)</p>
-              <p>[15:42:12] INFO  Stripe Sandbox Webhook listener ready</p>
-              <p>[15:42:18] INFO  PostgreSQL Primary Cluster pool: 4/20 active</p>
-              <p className="text-slate-400">[15:42:22] DEBUG Listening for incoming telemetry events...</p>
+            <div className="p-5 font-mono text-[11px] max-h-72 overflow-y-auto text-slate-400">
+              {audits.length > 0 ? (
+                audits.slice(0, 20).map((record) => (
+                  <p key={record.id} className="py-1 break-all">{auditLine(record)}</p>
+                ))
+              ) : (
+                <div className="py-8 text-center">
+                  <p className="font-sans text-sm font-bold text-slate-100">No console output</p>
+                  <p className="font-sans text-[11px] text-slate-500 mt-0.5">
+                    Console events will appear here once available.
+                  </p>
+                </div>
+              )}
             </div>
             <div className="px-4 py-3 border-t border-slate-800 flex justify-end">
               <button
                 type="button"
                 onClick={() => setShowConsoleModal(false)}
-                className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
+                className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white cursor-pointer"
               >
                 Close Console
               </button>

@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, Download, FileText, ArrowRight, X, CheckCircle2, ChevronLeft, ChevronRight } from "lucide-react";
+import type { PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
 interface AuditLog {
   id: string;
@@ -17,70 +19,34 @@ interface AuditLog {
   hash?: string;
 }
 
-const AUDIT_LOGS: AuditLog[] = [
-  {
-    id: "LOG-9921",
-    timestamp: "2026-02-05 09:42:12",
-    actor: "Super Admin (Frank)",
-    role: "SUPER_ADMIN",
-    action: "POLICY_UPDATE",
-    details: "Updated global refund window from 48h to 72h",
-    category: "GOVERNANCE",
-    status: "SUCCESS",
-    ip: "192.168.1.42",
-    hash: "0x8fa1...d920"
-  },
-  {
-    id: "LOG-9920",
-    timestamp: "2026-02-05 09:15:00",
-    actor: "Finance Bot",
-    role: "SYSTEM",
-    action: "SETTLEMENT_RELEASE",
-    details: "Released batch #4421 to Exhibitor: TechFlow",
-    category: "FINANCIAL",
-    status: "SUCCESS",
-    ip: "10.0.4.12",
-    hash: "0x3bb2...e811"
-  },
-  {
-    id: "LOG-9919",
-    timestamp: "2026-02-05 08:55:23",
-    actor: "Compliance Officer (Sarah)",
-    role: "COMPLIANCE_ADMIN",
-    action: "EVENT_REJECT",
-    details: "Rejected event #EVT-109 due to pricing cap violation",
-    category: "VERIFICATION",
-    status: "WARNING",
-    ip: "172.16.8.99",
-    hash: "0x91cc...401b"
-  },
-  {
-    id: "LOG-9918",
-    timestamp: "2026-02-04 14:30:10",
-    actor: "Business: GreenEnergy",
-    role: "BUSINESS",
-    action: "EVENT_CREATE",
-    details: "Submitted new event: 'Sustainable Future Summit'",
-    category: "BUSINESS_ACTION",
-    status: "SUCCESS",
-    ip: "84.112.5.21",
-    hash: "0x12ef...aa32"
-  },
-  {
-    id: "LOG-9917",
-    timestamp: "2026-02-04 11:20:45",
-    actor: "Support Agent (Mike)",
-    role: "SUPPORT_ADMIN",
-    action: "DISPUTE_RESOLVE",
-    details: "Resolved dispute #DSP-112 in favor of Customer",
-    category: "SUPPORT",
-    status: "SUCCESS",
-    ip: "192.168.2.15",
-    hash: "0x55bc...77d1"
+function textValue(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
   }
-];
+  return fallback;
+}
+
+function mapAuditLog(item: PlatformItem): AuditLog {
+  const statusValue = textValue(item, ["status"], "SUCCESS").toUpperCase();
+  const timestamp = item.createdAt ? new Date(item.createdAt).toLocaleString() : "—";
+  return {
+    id: item.id,
+    timestamp,
+    actor: textValue(item, ["actor", "actorName", "ownerId"], "System"),
+    role: textValue(item, ["role", "actorRole"], "ADMIN"),
+    action: textValue(item, ["action", "title"], "Platform action"),
+    details: textValue(item, ["details", "description", "summary"], "No change summary available."),
+    category: textValue(item, ["category"], item.kind?.toUpperCase() || "GENERAL"),
+    status: statusValue === "WARNING" ? "WARNING" : "SUCCESS",
+    ip: textValue(item, ["ip", "ipAddress"], ""),
+    hash: textValue(item, ["hash", "checksum"], "")
+  };
+}
 
 export default function AuditPage() {
+  const logsResource = useApiResource<PlatformItem[]>("/admin/audit-logs");
   const [searchTerm, setSearchTerm] = useState("");
   const [filterCategory, setFilterCategory] = useState("ALL");
   const [currentPage, setCurrentPage] = useState(1);
@@ -96,7 +62,8 @@ export default function AuditPage() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const filteredLogs = AUDIT_LOGS.filter((log) => {
+  const auditLogs = (logsResource.data ?? []).map(mapAuditLog);
+  const filteredLogs = auditLogs.filter((log) => {
     const matchesSearch =
       log.action.toLowerCase().includes(searchTerm.toLowerCase()) ||
       log.actor.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -104,6 +71,7 @@ export default function AuditPage() {
     const matchesCategory = filterCategory === "ALL" || log.category === filterCategory;
     return matchesSearch && matchesCategory;
   });
+  const pagedLogs = filteredLogs.slice((currentPage - 1) * 10, currentPage * 10);
 
   const getCategoryColor = (category: string) => {
     switch (category) {
@@ -175,6 +143,9 @@ export default function AuditPage() {
           <p className="text-[11px] sm:text-xs text-slate-500 font-medium max-w-2xl">
             Immutable forensic log of administrative actions, financial movements, and event approvals.
           </p>
+          {logsResource.error && (
+            <p className="text-[11px] font-medium text-red-600 mt-1">{logsResource.error}</p>
+          )}
         </div>
         <button
           type="button"
@@ -247,7 +218,7 @@ export default function AuditPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredLogs.map((log) => (
+              {pagedLogs.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-50/60 transition-colors">
                   <td className="px-6 py-4 font-mono text-slate-500 text-xs whitespace-nowrap">
                     {log.timestamp}
@@ -296,7 +267,7 @@ export default function AuditPage() {
 
         {/* Mobile Stacked Forensic List */}
         <div className="md:hidden divide-y divide-slate-100">
-          {filteredLogs.map((log) => (
+          {pagedLogs.map((log) => (
             <div
               key={log.id}
               onClick={() => setInspectLog(log)}
@@ -347,8 +318,9 @@ export default function AuditPage() {
             </button>
             <button
               type="button"
+              disabled={currentPage * 10 >= filteredLogs.length}
               onClick={() => setCurrentPage((p) => p + 1)}
-              className="px-3 py-1 bg-slate-900 text-white rounded-lg hover:bg-orange-600 transition-colors cursor-pointer inline-flex items-center gap-1"
+              className="px-3 py-1 bg-slate-900 text-white rounded-lg hover:bg-orange-600 transition-colors cursor-pointer inline-flex items-center gap-1 disabled:opacity-40"
             >
               Next <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -395,7 +367,7 @@ export default function AuditPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400 font-bold">Origin IP:</span>
-                <span className="font-mono text-slate-700">{inspectLog.ip || "192.168.1.1"}</span>
+                  <span className="font-mono text-slate-700">{inspectLog.ip || "Not available"}</span>
               </div>
             </div>
 

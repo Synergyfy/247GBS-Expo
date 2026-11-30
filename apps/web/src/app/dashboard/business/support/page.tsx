@@ -10,9 +10,18 @@ import {
     Plus,
     ExternalLink,
 } from "lucide-react";
+import { useApiResource } from "@/lib/useApiResource";
+
+interface SupportSession {
+    id: string;
+    status?: string;
+    subject?: string;
+}
 
 export default function BusinessSupportCenterPage() {
     const [openFaq, setOpenFaq] = useState<number | null>(0);
+    const chatsResource = useApiResource<SupportSession[]>("/dashboard/business/support/chat");
+    const openChats = (chatsResource.data ?? []).filter((chat) => chat.status !== "CLOSED").length;
 
     const faqs = [
         {
@@ -56,8 +65,8 @@ export default function BusinessSupportCenterPage() {
                     {[
                         {
                             label: "Support Tickets",
-                            value: "1 Open Case",
-                            sub: "Avg response under 30 mins",
+                            value: `${openChats} Open Cases`,
+                            sub: chatsResource.error || "Live support sessions",
                             icon: MessageSquare,
                             color: "text-orange-600",
                             href: "/dashboard/business/support/tickets",

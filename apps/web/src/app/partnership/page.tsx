@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import { 
   Rocket, Users, Globe, BarChart3, 
@@ -10,45 +10,59 @@ import {
 import Link from "next/link";
 import Navbar from "@/app/component/landing/Navbar";
 import Footer from "@/app/component/landing/Footer";
-import { getStoredUser, ExpoUser } from "@/lib/auth";
-import {
-  DEFAULT_PARTNERSHIP_TIERS,
-  getPartnershipTiers,
-  PARTNERSHIPS_EVENT,
-  PartnershipTier,
-  submitPartnershipInquiry,
-} from "@/data/partnerships";
+import { getStoredToken, getStoredUser, type ExpoUser } from "@/lib/auth";
+import { platformApi, type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+type PartnershipTierRecord = PlatformItem & Record<string, unknown>;
+
+interface PartnershipTier {
+  id: string;
+  name: string;
+  price: string;
+  period: string;
+  description: string;
+  features: string[];
+  cta: string;
+  popular: boolean;
+}
 
 const CHS_URL = process.env.NEXT_PUBLIC_CHS_URL || "https://centralhubsolutions.com";
 
+function toPartnershipTier(record: PartnershipTierRecord): PartnershipTier {
+  const features = Array.isArray(record.features)
+    ? record.features.filter((feature): feature is string => typeof feature === "string")
+    : [];
+  return {
+    id: record.id,
+    name: typeof record.name === "string" ? record.name : "Partnership Tier",
+    price: typeof record.price === "string" ? record.price : String(record.price ?? "Contact us"),
+    period: typeof record.period === "string" ? record.period : "",
+    description: typeof record.description === "string" ? record.description : "",
+    features,
+    cta: typeof record.cta === "string" ? record.cta : "Apply Now",
+    popular: record.popular === true || record.popular === "true",
+  };
+}
+
 export default function PartnershipPage() {
-  const [packages, setPackages] = useState<PartnershipTier[]>(DEFAULT_PARTNERSHIP_TIERS);
+  const { data: tierRecords, error: tiersError, loading: tiersLoading } =
+    usePlatformResource<PartnershipTierRecord>("partnership_tier", { isPublic: true });
+  const packages = (tierRecords || []).map(toPartnershipTier);
   const [selectedTier, setSelectedTier] = useState<PartnershipTier | null>(null);
   const [companyName, setCompanyName] = useState("");
   const [contactName, setContactName] = useState("");
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
-  const [mounted, setMounted] = useState(false);
-  const [currentUser, setCurrentUser] = useState<ExpoUser | null>(null);
+  const [mounted] = useState(true);
+  const [currentUser, setCurrentUser] = useState<ExpoUser | null>(() =>
+    typeof window !== "undefined" ? getStoredUser() : null
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setMounted(true);
-    setCurrentUser(getStoredUser());
-    setPackages(getPartnershipTiers());
-    const sync = () => {
-      setPackages(getPartnershipTiers());
-      setCurrentUser(getStoredUser());
-    };
-    window.addEventListener(PARTNERSHIPS_EVENT, sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(PARTNERSHIPS_EVENT, sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
-
-  const isBusinessUser = currentUser?.role === "business";
+  const isBusinessUser = currentUser?.role === "business" && !!getStoredToken();
 
   const openApplicationModal = (tier: PartnershipTier) => {
     const user = getStoredUser();
@@ -59,6 +73,7 @@ export default function PartnershipPage() {
     }
     setSelectedTier(tier);
     setSubmittedRef(null);
+    setSubmitError(null);
   };
 
   const closeApplicationModal = () => {
@@ -66,26 +81,34 @@ export default function PartnershipPage() {
     setSubmittedRef(null);
   };
 
-  const handleSubmitInquiry = (e: React.FormEvent) => {
+  const handleSubmitInquiry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTier || !companyName.trim() || !contactName.trim() || !email.trim()) return;
 
-    const created = submitPartnershipInquiry({
-      companyName: companyName.trim(),
-      contactName: contactName.trim(),
-      email: email.trim(),
-      tierId: selectedTier.id,
-      tierName: selectedTier.name,
-      message:
-        message.trim() ||
-        `Interested in the ${selectedTier.name} (${selectedTier.price} ${selectedTier.period}) package.`,
-    });
-
-    setSubmittedRef(created.id);
-    setCompanyName("");
-    setContactName("");
-    setEmail("");
-    setMessage("");
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const created = await platformApi.create("partnership_inquiry", {
+        data: {
+          companyName: companyName.trim(),
+          contactName: contactName.trim(),
+          email: email.trim(),
+          tierId: selectedTier.id,
+          tierName: selectedTier.name,
+          message: message.trim(),
+          status: "under_review",
+        },
+      });
+      setSubmittedRef(created.key || created.id);
+      setCompanyName("");
+      setContactName("");
+      setEmail("");
+      setMessage("");
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Unable to submit application");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const benefits = [
@@ -201,12 +224,11 @@ export default function PartnershipPage() {
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent" />
               <div className="absolute bottom-4 left-4 right-4 sm:bottom-8 sm:left-8 sm:right-8 text-white">
                 <p className="text-[10px] sm:text-xs font-bold text-orange-400 uppercase tracking-wider mb-1">
-                  Verified Partner Impact
+                  Partnership Impact
                 </p>
-                <blockquote className="text-xs sm:text-base font-semibold italic leading-snug mb-1.5">
-                  &ldquo;Transitioning to the 247GBS Digital Expo increased our qualified B2B lead conversion by 40% in a single season.&rdquo;
-                </blockquote>
-                <p className="font-bold text-slate-300 text-[10px] sm:text-xs">— Sarah Jenkins, Head of Growth at TechCorp</p>
+                <p className="text-xs sm:text-base font-semibold leading-snug">
+                  Connect your brand with verified buyers through live demos, targeted sessions, and tracked booth engagement.
+                </p>
               </div>
             </div>
           </div>
@@ -224,7 +246,18 @@ export default function PartnershipPage() {
             <p className="text-slate-400 text-xs sm:text-sm">Choose the exhibition tier that matches your brand&apos;s growth ambitions.</p>
           </div>
 
+          {tiersLoading && (
+            <p className="mb-4 text-center text-xs font-bold text-slate-400">Loading packages...</p>
+          )}
+          {tiersError && (
+            <p className="mb-4 text-center text-xs font-bold text-red-500">Unable to load packages: {tiersError}</p>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
+            {!tiersLoading && !tiersError && packages.length === 0 && (
+              <p className="col-span-full py-8 text-center text-xs text-slate-400">
+                No partnership packages available
+              </p>
+            )}
             {packages.map((pkg) => (
               <div 
                 key={pkg.id} 
@@ -238,7 +271,7 @@ export default function PartnershipPage() {
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <h3 className="text-sm sm:text-lg font-extrabold">{pkg.name}</h3>
                     {pkg.popular && (
-                      <span className="bg-orange-600 text-white px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider">
+                      <span className="bg-orange-600 text-white px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0">
                         Recommended
                       </span>
                     )}
@@ -386,7 +419,7 @@ export default function PartnershipPage() {
                   </div>
                   <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
                     <Link
-                      href="/login?role=business"
+                      href="/login?role=business&redirect=/partnership"
                       className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-orange-600 text-white text-xs sm:text-sm font-bold hover:bg-orange-700 shadow-sm"
                     >
                       <span>Sign in as Business</span>
@@ -465,7 +498,7 @@ export default function PartnershipPage() {
                           required
                           value={companyName}
                           onChange={(e) => setCompanyName(e.target.value)}
-                          placeholder="e.g. Acme Global Ltd"
+                          placeholder="Organization name"
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-orange-500"
                         />
                       </div>
@@ -513,18 +546,24 @@ export default function PartnershipPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-100 shrink-0 bg-white">
-                    <Link
-                      href="/exhibit"
-                      className="text-xs font-semibold text-slate-500 hover:text-orange-600"
-                    >
-                      Standard exhibitor? Use CHS →
-                    </Link>
+                    <div className="min-w-0">
+                      {submitError && (
+                        <p className="text-[11px] font-semibold text-red-600">{submitError}</p>
+                      )}
+                      <Link
+                        href="/exhibit"
+                        className="text-xs font-semibold text-slate-500 hover:text-orange-600"
+                      >
+                        Standard exhibitor? Use CHS →
+                      </Link>
+                    </div>
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-orange-600 text-white text-xs sm:text-sm font-bold hover:bg-orange-700 shadow-sm cursor-pointer"
+                      disabled={submitting}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-orange-600 text-white text-xs sm:text-sm font-bold hover:bg-orange-700 shadow-sm cursor-pointer disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>Submit Application</span>
+                      <span>{submitting ? "Submitting..." : "Submit Application"}</span>
                     </button>
                   </div>
                 </form>

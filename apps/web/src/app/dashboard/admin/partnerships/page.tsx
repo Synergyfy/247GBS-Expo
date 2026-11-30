@@ -24,19 +24,74 @@ import {
   Send,
   Copy,
 } from "lucide-react";
-import {
-  getPartnershipTiers,
-  savePartnershipTiers,
-  getPartnershipInquiries,
-  decidePartnershipInquiry,
-  sendPartnershipEmail,
-  PARTNERSHIPS_EVENT,
-  PartnershipTier,
-  PartnershipInquiry,
-  InquiryStatus,
-} from "@/data/partnerships";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+type InquiryStatus = "under_review" | "approved" | "declined";
+
+interface PartnershipTier {
+  id: string;
+  name: string;
+  price: string;
+  period: string;
+  description: string;
+  features: string[];
+  cta: string;
+  popular: boolean;
+}
+
+interface PartnershipInquiry {
+  id: string;
+  tierName: string;
+  companyName: string;
+  contactName: string;
+  email: string;
+  message: string;
+  status: InquiryStatus;
+  submittedAt: string;
+  decidedAt?: string;
+  decisionNote?: string;
+  emailsSent?: number;
+}
 
 const MAX_BENEFITS_PER_TIER = 8;
+
+const textValue = (value: unknown, fallback = "") =>
+  typeof value === "string" ? value : typeof value === "number" ? String(value) : fallback;
+
+const stringArray = (value: unknown) =>
+  Array.isArray(value) ? value.map((entry) => textValue(entry)).filter(Boolean) : [];
+
+const statusValue = (value: unknown): InquiryStatus => {
+  const status = textValue(value).toLowerCase();
+  if (status === "approved" || status === "declined") return status;
+  return "under_review";
+};
+
+const mapTier = (item: PlatformItem): PartnershipTier => ({
+  id: item.id,
+  name: textValue(item.name, "Untitled tier"),
+  price: textValue(item.price, "Custom"),
+  period: textValue(item.period, "/ season"),
+  description: textValue(item.description),
+  features: stringArray(item.features),
+  cta: textValue(item.cta, "Apply Now"),
+  popular: item.popular === true || textValue(item.popular).toLowerCase() === "true",
+});
+
+const mapInquiry = (item: PlatformItem): PartnershipInquiry => ({
+  id: item.id,
+  tierName: textValue(item.tierName),
+  companyName: textValue(item.companyName, "Unknown company"),
+  contactName: textValue(item.contactName, "Unknown contact"),
+  email: textValue(item.email),
+  message: textValue(item.message),
+  status: statusValue(item.status),
+  submittedAt: textValue(item.submittedAt, textValue(item.createdAt).slice(0, 10)),
+  decidedAt: textValue(item.decidedAt) || undefined,
+  decisionNote: textValue(item.decisionNote) || undefined,
+  emailsSent: typeof item.emailsSent === "number" ? item.emailsSent : Number(item.emailsSent) || 0,
+});
 
 const STATUS_BADGE: Record<
   InquiryStatus,
@@ -57,54 +112,57 @@ const STATUS_BADGE: Record<
 };
 
 export default function AdminPartnershipsPage() {
+  const tiersResource = usePlatformResource<PlatformItem>("partnership_tier");
+  const inquiriesResource = usePlatformResource<PlatformItem>("partnership_inquiry");
+  const notificationsResource = usePlatformResource<PlatformItem>("notification");
   const [activeTab, setActiveTab] = useState<"inquiries" | "tiers">("inquiries");
   const [tiers, setTiers] = useState<PartnershipTier[]>([]);
   const [inquiries, setInquiries] = useState<PartnershipInquiry[]>([]);
   const [statusFilter, setStatusFilter] = useState<"all" | InquiryStatus>("all");
   const [searchTerm, setSearchTerm] = useState("");
-
-  // Tier Editor Modal
   const [editingTier, setEditingTier] = useState<PartnershipTier | null>(null);
+  const [isNewTier, setIsNewTier] = useState(false);
   const [newFeature, setNewFeature] = useState("");
   const [isBenefitsOpen, setIsBenefitsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<PartnershipTier | null>(null);
-  // Irreversible Decision Confirmation Modal
   const [decisionTarget, setDecisionTarget] = useState<{
     inquiry: PartnershipInquiry;
     decision: "approved" | "declined";
   } | null>(null);
   const [decisionNote, setDecisionNote] = useState("");
-  // Email Partner Modal
   const [emailTarget, setEmailTarget] = useState<PartnershipInquiry | null>(null);
   const [emailSubject, setEmailSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const loadData = () => {
-    setTiers(getPartnershipTiers());
-    setInquiries(getPartnershipInquiries());
-  };
+  useEffect(() => {
+    if (tiersResource.data) {
+      setTiers(tiersResource.data.map(mapTier));
+    }
+  }, [tiersResource.data]);
 
   useEffect(() => {
-    loadData();
-    const handleSync = () => loadData();
-    window.addEventListener(PARTNERSHIPS_EVENT, handleSync);
-    window.addEventListener("storage", handleSync);
-    return () => {
-      window.removeEventListener(PARTNERSHIPS_EVENT, handleSync);
-      window.removeEventListener("storage", handleSync);
-    };
-  }, []);
+    if (inquiriesResource.data) {
+      setInquiries(inquiriesResource.data.map(mapInquiry));
+    }
+  }, [inquiriesResource.data]);
+
+  const loadError = tiersResource.error || inquiriesResource.error || notificationsResource.error || actionError;
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
+  };
+
+  const reportError = (err: unknown) => {
+    setActionError(err instanceof Error ? err.message : "Partnership update failed");
   };
 
   const handleOpenDecision = (
@@ -115,16 +173,28 @@ export default function AdminPartnershipsPage() {
     setDecisionNote("");
   };
 
-  const handleConfirmDecision = () => {
+  const handleConfirmDecision = async () => {
     if (!decisionTarget) return;
     const { inquiry, decision } = decisionTarget;
-    const updated = decidePartnershipInquiry(inquiry.id, decision, decisionNote);
-    setInquiries(updated);
-    setDecisionTarget(null);
-    setDecisionNote("");
-    showToast(
-      `Application ${inquiry.id} permanently marked as ${STATUS_BADGE[decision].label}. Business notified.`
-    );
+    setActionError(null);
+    try {
+      await inquiriesResource.update(inquiry.id, {
+        status: decision,
+        decisionNote: decisionNote.trim(),
+        decidedAt: new Date().toLocaleDateString("en-GB", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }),
+      });
+      setDecisionTarget(null);
+      setDecisionNote("");
+      showToast(
+        `Application ${inquiry.id} marked as ${STATUS_BADGE[decision].label}. Business notified.`
+      );
+    } catch (err) {
+      reportError(err);
+    }
   };
 
   const handleOpenEmail = (inq: PartnershipInquiry) => {
@@ -136,13 +206,29 @@ export default function AdminPartnershipsPage() {
     setCopiedEmail(false);
   };
 
-  const handleSendEmail = (e: React.FormEvent) => {
+  const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!emailTarget || !emailBody.trim()) return;
-    const updated = sendPartnershipEmail(emailTarget.id, emailSubject, emailBody);
-    setInquiries(updated);
-    showToast(`Message sent to ${emailTarget.contactName} (${emailTarget.email}) & delivered to Business portal.`);
-    setEmailTarget(null);
+    setActionError(null);
+    try {
+      await notificationsResource.create({
+        type: "partnership",
+        inquiryId: emailTarget.id,
+        to: emailTarget.email,
+        contactName: emailTarget.contactName,
+        companyName: emailTarget.companyName,
+        subject: emailSubject,
+        body: emailBody,
+        status: "SENT",
+      });
+      await inquiriesResource.update(emailTarget.id, {
+        emailsSent: (emailTarget.emailsSent ?? 0) + 1,
+      });
+      showToast(`Message sent to ${emailTarget.contactName} (${emailTarget.email}).`);
+      setEmailTarget(null);
+    } catch (err) {
+      reportError(err);
+    }
   };
 
   const handleCopyEmail = () => {
@@ -154,7 +240,7 @@ export default function AdminPartnershipsPage() {
 
   const handleOpenAddTier = () => {
     setEditingTier({
-      id: `tier-${Date.now()}`,
+      id: "",
       name: "",
       price: "£499",
       period: "/ season",
@@ -163,32 +249,47 @@ export default function AdminPartnershipsPage() {
       cta: "Apply Now",
       popular: false,
     });
+    setIsNewTier(true);
     setNewFeature("");
     setIsBenefitsOpen(false);
   };
 
-  const handleSaveTier = (e: React.FormEvent) => {
+  const handleSaveTier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTier || !editingTier.name.trim()) return;
-
-    const exists = tiers.some((t) => t.id === editingTier.id);
-    const updated = exists
-      ? tiers.map((t) => (t.id === editingTier.id ? editingTier : t))
-      : [...tiers, editingTier];
-
-    setTiers(updated);
-    savePartnershipTiers(updated);
-    setEditingTier(null);
-    showToast(`Saved "${editingTier.name}" — live on /partnership.`);
+    setActionError(null);
+    const payload = {
+      name: editingTier.name,
+      price: editingTier.price,
+      period: editingTier.period,
+      description: editingTier.description,
+      features: editingTier.features,
+      cta: editingTier.cta,
+      popular: editingTier.popular,
+    };
+    try {
+      if (isNewTier) {
+        await tiersResource.create(payload);
+      } else {
+        await tiersResource.update(editingTier.id, payload);
+      }
+      setEditingTier(null);
+      showToast(`Saved "${editingTier.name}" — live on /partnership.`);
+    } catch (err) {
+      reportError(err);
+    }
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    const updated = tiers.filter((t) => t.id !== deleteTarget.id);
-    setTiers(updated);
-    savePartnershipTiers(updated);
-    showToast(`Removed tier "${deleteTarget.name}".`);
-    setDeleteTarget(null);
+    setActionError(null);
+    try {
+      await tiersResource.remove(deleteTarget.id);
+      showToast(`Removed tier "${deleteTarget.name}".`);
+      setDeleteTarget(null);
+    } catch (err) {
+      reportError(err);
+    }
   };
 
   const addFeatureToEditing = () => {
@@ -267,6 +368,11 @@ export default function AdminPartnershipsPage() {
         <div className="flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-semibold">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{toast}</span>
+        </div>
+      )}
+      {loadError && (
+        <div className="rounded-xl border border-red-100 bg-white px-4 py-2.5 text-[11px] font-bold text-red-600">
+          {loadError}
         </div>
       )}
 
@@ -448,7 +554,17 @@ export default function AdminPartnershipsPage() {
       )}
 
       {/* Tab 2: Live Partnership Tiers */}
-      {activeTab === "tiers" && (
+      {activeTab === "tiers" && tiers.length === 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
+          <Handshake className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+          <p className="text-sm font-bold text-slate-900">No partnership tiers</p>
+          <p className="text-xs text-slate-500 mt-1">
+            Add a tier to publish sponsorship options on the public page.
+          </p>
+        </div>
+      )}
+
+      {activeTab === "tiers" && tiers.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
           {tiers.map((tier) => (
             <div
@@ -490,6 +606,7 @@ export default function AdminPartnershipsPage() {
                 <button
                   onClick={() => {
                     setEditingTier({ ...tier, features: [...tier.features] });
+                    setIsNewTier(false);
                     setNewFeature("");
                     setIsBenefitsOpen(false);
                   }}
@@ -519,9 +636,7 @@ export default function AdminPartnershipsPage() {
             <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg max-h-full flex flex-col overflow-hidden shadow-2xl">
               <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 shrink-0 bg-white">
                 <h2 className="text-base font-extrabold text-slate-900">
-                  {tiers.some((t) => t.id === editingTier.id)
-                    ? "Edit Partnership Tier"
-                    : "Add Partnership Tier"}
+                  {isNewTier ? "Add Partnership Tier" : "Edit Partnership Tier"}
                 </h2>
                 <button
                   type="button"

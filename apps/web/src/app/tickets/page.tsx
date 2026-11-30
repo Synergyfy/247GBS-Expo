@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, Suspense, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Check, Ticket, ArrowRight, Sparkles,
-  CreditCard, ShieldCheck, Zap, Globe, Cpu, ShoppingBag,
-  QrCode, Wallet, ArrowLeft, Loader2, Calendar, MapPin, Plus, Minus, Play, X, Search, Filter, Info, Star, Shield, Copy, ExternalLink, ChevronDown, ChevronUp
+  CreditCard, ShieldCheck, Zap,
+  QrCode, ArrowLeft, Loader2, Calendar, MapPin, Plus, Minus, X, Search, Filter, Info, ExternalLink, ChevronDown, ChevronUp
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -14,18 +14,65 @@ import { loadStripe } from "@stripe/stripe-js";
 import Navbar from "@/app/component/landing/Navbar";
 import Footer from "@/app/component/landing/Footer";
 import Modal from "@/app/component/Modal";
-import SandboxCheckoutModal, { SandboxPaymentResult } from "@/app/component/SandboxCheckoutModal";
 import Tooltip from "@/app/component/Tooltip";
-import { events } from "@/data/events";
-import { PASS_PLANS } from "@/data/passes";
-import { getStoredUser, setStoredUser, clearStoredUser } from "@/lib/auth";
-import { findSalesLinkByCode, SalesInviteLink } from "@/data/salesLinks";
+import { toPublicEvent, type PublicEvent } from "@/data/events";
+import { toPassPlan } from "@/data/passes";
+import { getStoredToken, getStoredUser, clearStoredUser, type ExpoUser } from "@/lib/auth";
+import { ordersApi, type ExpoApiEvent, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 
 const stripePromise = loadStripe(
   process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || ""
 );
 
-// 4-step flow per Nov 25 review: Events -> Review (CHS Auth Gate) -> Payment -> Passport (Add-ons removed)
+const CART_STORAGE_KEY = "expo_checkout_cart_v2";
+const BOOKING_FEE = 1.5;
+
+type PassRecord = PlatformItem & Record<string, unknown>;
+type InviteRecord = PlatformItem & Record<string, unknown>;
+
+interface SalesInviteLink {
+  id: string;
+  code: string;
+  title: string;
+  template: string;
+  discountPercent: number;
+  isComplimentary: boolean;
+  allocated: string;
+  revenue: string;
+  status: string;
+}
+
+function toInvite(record: InviteRecord): SalesInviteLink {
+  const discountPercent = Number(record.discountPercent);
+  return {
+    id: record.id,
+    code: typeof record.code === "string" ? record.code : record.key || "",
+    title: typeof record.title === "string" ? record.title : "Partner Invite",
+    template: typeof record.template === "string" ? record.template : "",
+    discountPercent: Number.isFinite(discountPercent) ? discountPercent : 0,
+    isComplimentary:
+      record.isComplimentary === true ||
+      record.isComplimentary === "true" ||
+      discountPercent >= 100,
+    allocated: "",
+    revenue: "",
+    status: record.status,
+  };
+}
+
+function readStoredCart(): CartItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(CART_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 const STEPS = ["Events", "Review", "Payment", "Passport"];
 
 interface CartItem {
@@ -35,14 +82,19 @@ interface CartItem {
   type: 'pass' | 'ticket' | 'product';
   quantity: number;
   eventId?: string;
+  tierId?: string;
 }
+
+type CartItemInput = Pick<CartItem, "id" | "name" | "price"> & { tierId?: string };
 
 function StripeCardForm({
   amount,
+  disabled,
   onSuccess,
   onError,
 }: {
   amount: number;
+  disabled?: boolean;
   onSuccess: (paymentIntentId: string) => void;
   onError: (msg: string) => void;
 }) {
@@ -53,7 +105,7 @@ function StripeCardForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stripe || !elements) return;
+    if (!stripe || !elements || disabled) return;
 
     setSubmitting(true);
     onError("");
@@ -73,8 +125,8 @@ function StripeCardForm({
         onError("Payment status: " + (paymentIntent?.status || "pending"));
         setSubmitting(false);
       }
-    } catch (err: any) {
-      onError(err?.message || "An unexpected error occurred during payment.");
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "An unexpected error occurred during payment.");
       setSubmitting(false);
     }
   };
@@ -93,13 +145,13 @@ function StripeCardForm({
 
       <button
         type="submit"
-        disabled={!stripe || submitting || !isReady}
+        disabled={!stripe || submitting || !isReady || disabled}
         className="w-full py-3 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-full text-xs sm:text-sm transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
       >
         {submitting ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Authorizing with Stripe Sandbox...</span>
+            <span>Authorizing payment...</span>
           </>
         ) : (
           <>
@@ -119,8 +171,22 @@ function TicketsContent() {
   const hasPreselectedEvents = searchParams.get('season') || searchParams.get('selectedEvents');
   const stepParam = searchParams.get('step');
 
-  const [currentUser, setCurrentUser] = useState<any>(null);
-  const [authChecking, setAuthChecking] = useState(true);
+  const { data: apiEvents, error: eventsError, loading: eventsLoading } =
+    useApiResource<ExpoApiEvent[]>("/event", undefined, false);
+  const { data: passRecords, error: passesError } =
+    usePlatformResource<PassRecord>("pass_plan", { isPublic: true });
+  const { data: inviteRecords, error: invitesError } =
+    useApiResource<InviteRecord[]>("/platform/public/sales_invite_link", undefined, false);
+
+  const eventItems = (apiEvents || [])
+    .filter(event => event.status === "PUBLISHED" || event.status === "ACTIVE")
+    .map(toPublicEvent);
+  const invites = (inviteRecords || []).map(toInvite);
+  const passes = (passRecords || []).map(toPassPlan).filter(pass => pass.type === "visitor");
+
+  const [currentUser, setCurrentUser] = useState<ExpoUser | null>(() =>
+    typeof window !== "undefined" && getStoredToken() ? getStoredUser() : null
+  );
 
   const [step, setStep] = useState(stepParam ? parseInt(stepParam, 10) : (hasPreselectedEvents ? 1 : 0));
   const [loading, setLoading] = useState(false);
@@ -128,70 +194,57 @@ function TicketsContent() {
   const CHS_BASE_URL =
     process.env.NEXT_PUBLIC_CHS_URL || "https://centralhubsolution.com";
 
-  // Check optional existing session without blocking public event browsing or checkout.
-  // Per CHS directive (Nov 16), registration & identity verification happen via Central Hub Solution (CHS) at the final stage.
-  useEffect(() => {
-    const wantsPass = searchParams.get("pass") === "true";
-    const user = getStoredUser();
-    if (user) {
-      setCurrentUser(user);
-    }
-    if (wantsPass) {
-      setShowPassModal(true);
-    }
-    setAuthChecking(false);
-  }, [searchParams]);
-
-  // Access Pass Token State
   const [enteredToken, setEnteredToken] = useState("");
   const [isTokenValidated, setIsTokenValidated] = useState(false);
-  const [generatedToken, setGeneratedToken] = useState("");
-  const [showTokenScreen, setShowTokenScreen] = useState(false);
-  const [showPassModal, setShowPassModal] = useState(false);
-  const [showPassSandboxCheckout, setShowPassSandboxCheckout] = useState(false);
-  const [passPaymentReceipt, setPassPaymentReceipt] = useState<SandboxPaymentResult | null>(null);
-  const [showAuthGateModal, setShowAuthGateModal] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [showPassModal, setShowPassModal] = useState(() => searchParams.get("pass") === "true");
   const [isCartExpanded, setIsCartExpanded] = useState(true);
   const [appliedInvite, setAppliedInvite] = useState<SalesInviteLink | null>(null);
+  const [inviteDismissed, setInviteDismissed] = useState(false);
 
-  useEffect(() => {
-    const inviteCode = searchParams.get("invite");
-    if (inviteCode) {
-      const matched = findSalesLinkByCode(inviteCode);
-      if (matched) {
-        setAppliedInvite(matched);
-        if (matched.isComplimentary) {
-          setIsTokenValidated(true);
-        }
-      }
-    }
-  }, [searchParams]);
+  const urlInviteCode = searchParams.get("invite")?.trim().toLowerCase() || "";
+  const urlInvite = !inviteDismissed && urlInviteCode
+    ? invites.find(invite => invite.code.toLowerCase() === urlInviteCode)
+    : null;
+  const activeInvite = appliedInvite || urlInvite;
+  const activeInviteError = inviteError || (!inviteDismissed && urlInviteCode && !urlInvite
+    ? "Invite link not found or no longer active"
+    : null);
+  const activeTokenValidated = isTokenValidated || !!urlInvite?.isComplimentary;
 
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [eventType, setEventType] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const EVENTS_PER_PAGE = 6;
-  const [selectedEventInfo, setSelectedEventInfo] = useState<any>(null);
-  const [selectedProductInfo, setSelectedProductInfo] = useState<any>(null);
+  const [selectedEventInfo, setSelectedEventInfo] = useState<PublicEvent | null>(null);
   const [showInfoModal, setShowInfoModal] = useState(false);
-  const [showProductModal, setShowProductModal] = useState(false);
-  const [activeInfoTab, setActiveInfoTab] = useState("overview");
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(readStoredCart);
   const [paymentType, setPaymentType] = useState<"card" | "wallet">("card");
   const [gatewayProvider, setGatewayProvider] = useState<"stripe" | "paypal">("stripe");
   const [agreedToTerms, setAgreedToTerms] = useState(true);
-  const [showAddOns, setShowAddOns] = useState(false);
 
-  // Hosted & Embedded Sandbox Payment States
   const [clientSecret, setClientSecret] = useState<string | null>(null);
-  const [stripeInitLoading, setStripeInitLoading] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [paymentVerified, setPaymentVerified] = useState(false);
-  const [verifiedDetails, setVerifiedDetails] = useState<any>(null);
-  const [transactionRef, setTransactionRef] = useState<string>("GBX-PASS-ACTIVE");
+  const [verifiedDetails, setVerifiedDetails] = useState<Record<string, unknown> | null>(null);
+  const [transactionRef, setTransactionRef] = useState<string>("");
+  const confirmationAttemptedRef = useRef(false);
+  const preselectedRef = useRef("");
 
-  const BOOKING_FEE = 1.50;
+  useEffect(() => {
+    const user = getStoredUser();
+    if ((!user || !getStoredToken()) && stepParam && parseInt(stepParam, 10) >= 2) {
+      router.replace("/login?redirect=/tickets");
+    }
+  }, [router, stepParam]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (cart.length > 0) {
+      window.sessionStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    }
+  }, [cart]);
 
   // Reset scroll position to top whenever navigating between steps
   useEffect(() => {
@@ -201,162 +254,84 @@ function TicketsContent() {
   }, [step]);
 
   useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm, eventType]);
-
-  // Handle Season/Event Pre-selection from URL
-  useEffect(() => {
     const seasonId = searchParams.get('season');
     const multiEvents = searchParams.get('selectedEvents');
     const quantities = searchParams.get('quantities');
+    const key = `${seasonId || ''}|${multiEvents || ''}|${quantities || ''}`;
 
-    if (seasonId) {
-      const event = events.find(e => e.id === seasonId) || events[0];
-      if (event) {
-        setSelectedEvents([event.id]);
-        setCart(prev => {
-          if (prev.find(i => i.id === 'standard' && i.eventId === event.id)) return prev;
-          return [...prev, {
-            id: 'standard',
-            name: event.name,
-            price: 19,
-            type: 'ticket',
-            quantity: 1,
-            eventId: event.id
-          }];
-        });
-      }
-    } else if (multiEvents) {
-      const eventIds = multiEvents.split(',');
-      const qts = quantities ? quantities.split(',').map(Number) : [];
+    if (!seasonId && !multiEvents) return;
+    if (eventItems.length === 0 || preselectedRef.current === key) return;
+    preselectedRef.current = key;
 
-      const newSelected: string[] = [];
-      const newCartItems: CartItem[] = [];
-
-      eventIds.forEach((id, index) => {
-        const event = events.find(e => e.id === id);
+    queueMicrotask(() => {
+      if (seasonId) {
+        const event = eventItems.find(e => e.id === seasonId);
         if (event) {
-          newSelected.push(id);
-          newCartItems.push({
-            id: 'standard',
-            name: event.name,
-            price: 19,
-            type: 'ticket',
-            quantity: qts[index] || 1,
-            eventId: event.id
+          setSelectedEvents([event.id]);
+          setCart(prev => {
+            if (prev.find(i => i.id === 'standard' && i.eventId === event.id)) return prev;
+            return [...prev, {
+              id: 'standard',
+              name: event.name,
+              price: event.price,
+              tierId: event.tierId,
+              type: 'ticket',
+              quantity: 1,
+              eventId: event.id
+            }];
           });
         }
-      });
+      } else if (multiEvents) {
+        const eventIds = multiEvents.split(',');
+        const qts = quantities ? quantities.split(',').map(Number) : [];
 
-      if (newSelected.length > 0) {
-        setSelectedEvents(newSelected);
-        setCart(prev => {
-          const filtered = prev.filter(item => item.type !== 'ticket');
-          return [...filtered, ...newCartItems];
+        const newSelected: string[] = [];
+        const newCartItems: CartItem[] = [];
+
+        eventIds.forEach((id, index) => {
+          const event = eventItems.find(e => e.id === id);
+          if (event) {
+            newSelected.push(id);
+            newCartItems.push({
+              id: 'standard',
+              name: event.name,
+              price: event.price,
+              tierId: event.tierId,
+              type: 'ticket',
+              quantity: qts[index] || 1,
+              eventId: event.id
+            });
+          }
         });
+
+        if (newSelected.length > 0) {
+          setSelectedEvents(newSelected);
+          setCart(prev => {
+            const filtered = prev.filter(item => item.type !== 'ticket');
+            return [...filtered, ...newCartItems];
+          });
+        }
       }
-    }
-  }, [searchParams]);
-
-  // Handle return from official Stripe or PayPal Sandbox hosted checkout
-  useEffect(() => {
-    const sessionId = searchParams.get("session_id");
-    const paypalToken = searchParams.get("token");
-    const statusParam = searchParams.get("status");
-
-    if (sessionId && statusParam === "success") {
-      setStep(3);
-      setLoading(true);
-      fetch(`/api/checkout/stripe/verify-session?session_id=${sessionId}`)
-        .then((res) => res.json())
-        .then((data) => {
-          setPaymentVerified(true);
-          setVerifiedDetails({
-            gateway: "Stripe Sandbox",
-            sessionId: data.sessionId,
-            intentId: data.paymentIntentId,
-            amount: data.amountTotal,
-            currency: data.currency,
-            email: data.customerEmail,
-          });
-          setTransactionRef(data.paymentIntentId || data.sessionId || sessionId);
-        })
-        .catch((err) => {
-          console.error("Stripe verify error:", err);
-          setPaymentVerified(true);
-          setTransactionRef(sessionId);
-        })
-        .finally(() => setLoading(false));
-    } else if (paypalToken && statusParam === "success") {
-      setStep(3);
-      setLoading(true);
-      fetch("/api/checkout/paypal/capture-order", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderId: paypalToken }),
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          setPaymentVerified(true);
-          setVerifiedDetails({
-            gateway: "PayPal Sandbox",
-            orderId: data.orderId || paypalToken,
-            payer: data.payer,
-          });
-          setTransactionRef(data.orderId || paypalToken);
-        })
-        .catch((err) => {
-          console.error("PayPal capture error:", err);
-          setPaymentVerified(true);
-          setTransactionRef(paypalToken);
-        })
-        .finally(() => setLoading(false));
-    }
-  }, [searchParams]);
-
-  const passes = PASS_PLANS.filter(p => p.type === 'visitor');
-
-  const products = [
-    {
-      id: "guide",
-      name: "Digital Guidebook",
-      price: 5,
-      icon: <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />,
-      description: "Comprehensive digital guide featuring exhibitor maps, speaker bios, and exclusive booth discount codes."
-    },
-    {
-      id: "credits",
-      name: "100 Expo Credits",
-      price: 10,
-      icon: <Cpu className="w-4 h-4 sm:w-5 sm:h-5" />,
-      description: "Virtual currency redeemable at any digital booth for product samples, downloads, or exclusive brand perks."
-    },
-    {
-      id: "recording",
-      name: "Session Recordings",
-      price: 25,
-      icon: <Play className="w-4 h-4 sm:w-5 sm:h-5" />,
-      description: "Lifetime access to HD video recordings of all keynote speeches and live workshops from the season."
-    },
-  ];
+    });
+  }, [searchParams, eventItems]);
 
   const toggleEvent = (id: string) => {
     const isSelected = selectedEvents.includes(id);
-    const eventObj = events.find(e => e.id === id);
+    const eventObj = eventItems.find(e => e.id === id);
     if (isSelected) {
       setSelectedEvents(prev => prev.filter(e => e !== id));
       removeFromCart("standard", id);
     } else if (eventObj) {
       setSelectedEvents(prev => [...prev, id]);
-      addToCart({ id: "standard", name: eventObj.name, price: 19 }, 'ticket', id);
+      addToCart({ id: "standard", name: eventObj.name, price: eventObj.price, tierId: eventObj.tierId }, 'ticket', id);
     }
   };
 
-  const addToCart = (item: any, type: 'pass' | 'ticket' | 'product', eventId?: string) => {
+  const addToCart = (item: CartItemInput, type: 'pass' | 'ticket' | 'product', eventId?: string) => {
     setCart(prev => {
       if (type === 'pass') {
         const otherItems = prev.filter(i => i.type !== 'pass');
-        return [...otherItems, { id: item.id, name: item.name, price: item.price, type, quantity: 1 }];
+        return [...otherItems, { id: item.id, name: item.name, price: item.price, tierId: item.tierId, type, quantity: 1 }];
       }
 
       const existing = prev.find(i => i.id === item.id && (type !== 'ticket' || i.eventId === eventId));
@@ -369,6 +344,7 @@ function TicketsContent() {
         price: item.price,
         type,
         quantity: 1,
+        tierId: item.tierId,
         eventId: type === 'ticket' ? eventId : undefined
       }];
     });
@@ -388,21 +364,141 @@ function TicketsContent() {
   };
 
   const hasPassInCart = cart.some(i => i.type === 'pass');
-  const needsPassFee = !isTokenValidated && !hasPassInCart;
-  const passFee = needsPassFee ? 75 : 0;
+  const needsPassFee = !activeTokenValidated && !hasPassInCart;
+  const passFee = needsPassFee ? (passes[0]?.price ?? 0) : 0;
 
   const itemsTotal = cart.reduce((acc, item) => acc + (item.price * item.quantity), 0);
   const subtotal = Math.max(0, itemsTotal);
-  const inviteDiscountAmount = appliedInvite
-    ? Math.round(subtotal * (appliedInvite.discountPercent / 100) * 100) / 100
+  const inviteDiscountAmount = activeInvite
+    ? Math.round(subtotal * (activeInvite.discountPercent / 100) * 100) / 100
     : 0;
   const totalBookingFee =
-    appliedInvite?.isComplimentary
+    activeInvite?.isComplimentary
       ? 0
       : cart.length > 0 || needsPassFee
       ? BOOKING_FEE
       : 0;
   const finalPrice = Math.max(0, subtotal - inviteDiscountAmount + totalBookingFee + passFee);
+
+  const confirmBooking = useCallback(
+    async (gateway: "stripe" | "paypal", reference: string, amount: number, details: Record<string, unknown>) => {
+      if (confirmationAttemptedRef.current) return true;
+      const ticketItems = cart.filter(item => item.type === "ticket");
+      if (ticketItems.length === 0) {
+        setPaymentError("Select at least one event before payment");
+        return false;
+      }
+
+      confirmationAttemptedRef.current = true;
+      setLoading(true);
+      setPaymentError(null);
+      try {
+        const grouped = new Map<string, CartItem[]>();
+        ticketItems.forEach(item => {
+          const eventId = item.eventId || "";
+          grouped.set(eventId, [...(grouped.get(eventId) || []), item]);
+        });
+        const extraItems = cart.filter(item => item.type !== "ticket");
+        const firstEventId = Array.from(grouped.keys())[0];
+        if (extraItems.length > 0 && firstEventId) {
+          grouped.set(firstEventId, [...(grouped.get(firstEventId) || []), ...extraItems]);
+        }
+
+        let confirmedReference = reference;
+        let index = 0;
+        for (const [eventId, items] of grouped.entries()) {
+          const event = eventItems.find(item => item.id === eventId);
+          const result = await ordersApi.confirm({
+            eventId,
+            gateway,
+            reference: grouped.size === 1 ? reference : `${reference}-${index + 1}`,
+            amount: index === 0 ? amount : items.reduce((sum, item) => sum + item.price * item.quantity, 0),
+            tickets: items.map(item => ({
+              tierId: item.type === "ticket" ? event?.tierId || item.tierId : undefined,
+              type: item.type === "ticket" ? "GENERAL" : item.type.toUpperCase(),
+              quantity: item.quantity,
+              price: item.price,
+            })),
+          });
+          if (index === 0 && result.orderId) {
+            confirmedReference = result.orderId;
+          }
+          index += 1;
+        }
+
+        setVerifiedDetails(details);
+        setTransactionRef(confirmedReference);
+        setPaymentVerified(true);
+        if (typeof window !== "undefined") {
+          window.sessionStorage.removeItem(CART_STORAGE_KEY);
+        }
+        setStep(3);
+        return true;
+      } catch (err) {
+        confirmationAttemptedRef.current = false;
+        setPaymentVerified(false);
+        setPaymentError(err instanceof Error ? err.message : "Unable to confirm your order");
+        return false;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [cart, eventItems],
+  );
+
+  useEffect(() => {
+    const sessionId = searchParams.get("session_id");
+    const paypalToken = searchParams.get("token");
+    const statusParam = searchParams.get("status");
+
+    if (!((sessionId || paypalToken) && statusParam === "success")) return;
+    if (!getStoredToken()) {
+      router.replace("/login?redirect=/tickets");
+      return;
+    }
+
+    const verifyCheckout = async () => {
+      try {
+        if (sessionId) {
+          const res = await fetch(`/api/checkout/stripe/verify-session?session_id=${sessionId}`);
+          const data = await res.json();
+          if (!res.ok || !data.verified) {
+            throw new Error(data.error || "Stripe payment verification failed");
+          }
+          const reference = data.paymentIntentId || data.sessionId || sessionId;
+          await confirmBooking("stripe", reference, Number(data.amountTotal) || finalPrice, {
+            gateway: "Stripe",
+            sessionId: data.sessionId,
+            intentId: data.paymentIntentId,
+            amount: data.amountTotal,
+            currency: data.currency,
+            email: data.customerEmail,
+          });
+        } else if (paypalToken) {
+          const res = await fetch("/api/checkout/paypal/capture-order", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ orderId: paypalToken }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.verified) {
+            throw new Error(data.error || "PayPal payment verification failed");
+          }
+          const reference = data.orderId || paypalToken;
+          await confirmBooking("paypal", reference, finalPrice, {
+            gateway: "PayPal",
+            orderId: reference,
+            payer: data.payer,
+          });
+        }
+      } catch (err) {
+        setPaymentVerified(false);
+        setPaymentError(err instanceof Error ? err.message : "Payment verification failed");
+      }
+    };
+
+    void verifyCheckout();
+  }, [searchParams, router, confirmBooking, finalPrice]);
 
   const handleNext = () => {
     setLoading(true);
@@ -412,10 +508,8 @@ function TicketsContent() {
     }, 400);
   };
 
-  // Initialize official Stripe Elements PaymentIntent when on payment step (step === 2)
   useEffect(() => {
     if (step === 2 && paymentType === "card" && gatewayProvider === "stripe" && !clientSecret) {
-      setStripeInitLoading(true);
       fetch("/api/checkout/stripe/create-payment-intent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -432,8 +526,7 @@ function TicketsContent() {
         .catch((err) => {
           console.error("Init payment intent error:", err);
           setPaymentError("Could not reach Stripe gateway server.");
-        })
-        .finally(() => setStripeInitLoading(false));
+        });
     }
   }, [step, paymentType, gatewayProvider, clientSecret, finalPrice]);
 
@@ -453,7 +546,7 @@ function TicketsContent() {
 
       const data = await res.json();
       if (!data.url) {
-        throw new Error(data.error || "Failed to create PayPal sandbox order");
+        throw new Error(data.error || "Failed to create PayPal order");
       }
 
       const width = 500;
@@ -463,7 +556,7 @@ function TicketsContent() {
 
       const popup = window.open(
         data.url,
-        "PayPalSandboxCheckout",
+        "PayPalCheckout",
         `width=${width},height=${height},left=${left},top=${top},status=yes,toolbar=no,menubar=no`
       );
 
@@ -483,37 +576,39 @@ function TicketsContent() {
               body: JSON.stringify({ orderId: data.orderId }),
             });
             const capData = await capRes.json();
-            if (capData.verified) {
-              setPaymentVerified(true);
-              setVerifiedDetails({ gateway: "PayPal Sandbox (In-App Popup)", orderId: data.orderId, amount: finalPrice });
-              setTransactionRef(data.orderId);
-              setStep(3);
+            if (!capRes.ok || !capData.verified) {
+              throw new Error(capData.error || "PayPal payment verification failed");
             }
+            await confirmBooking("paypal", data.orderId, finalPrice, {
+              gateway: "PayPal",
+              orderId: data.orderId,
+              amount: finalPrice,
+            });
           } catch (e) {
             console.error("Capture err:", e);
-            setPaymentVerified(true);
-            setTransactionRef(data.orderId);
-            setStep(3);
+            setPaymentError(e instanceof Error ? e.message : "PayPal payment verification failed");
           } finally {
             setLoading(false);
           }
         }
       }, 1000);
-    } catch (err: any) {
+    } catch (err) {
       console.error("PayPal error:", err);
-      setPaymentError(err.message || "Failed to launch PayPal sandbox");
+      setPaymentError(err instanceof Error ? err.message : "Failed to launch PayPal checkout");
       setLoading(false);
     }
   };
 
   const handleBack = () => setStep(prev => Math.max(prev - 1, 0));
 
-  const filteredEvents = events.filter(e =>
+  const filteredEvents = eventItems.filter(e =>
     (e.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       e.location.toLowerCase().includes(searchTerm.toLowerCase()) ||
       e.category.toLowerCase().includes(searchTerm.toLowerCase())) &&
     (eventType === "all" || e.type === eventType)
   );
+
+  const eventTypeOptions = Array.from(new Set(eventItems.map(event => event.type).filter(Boolean))).sort();
 
   const totalPages = Math.ceil(filteredEvents.length / EVENTS_PER_PAGE);
   const paginatedEvents = filteredEvents.slice(
@@ -522,15 +617,6 @@ function TicketsContent() {
   );
 
   const totalSelectedTicketsQuantity = cart.filter(item => item.type === 'ticket').reduce((acc, item) => acc + item.quantity, 0);
-
-  if (authChecking) {
-    return (
-      <main className="min-h-screen bg-slate-50 font-sans flex flex-col items-center justify-center p-4">
-        <Loader2 className="w-8 h-8 text-orange-600 animate-spin mb-3" />
-        <p className="text-slate-600 font-bold text-xs sm:text-sm">Verifying Expo account...</p>
-      </main>
-    );
-  }
 
   return (
     <main className="min-h-screen bg-slate-50 font-sans">
@@ -595,7 +681,7 @@ function TicketsContent() {
         </div>
 
         {/* Applied Business Invite / Referral Banner */}
-        {appliedInvite && (
+        {activeInvite && (
           <div className="mb-4 rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
@@ -603,19 +689,22 @@ function TicketsContent() {
               </div>
               <div className="min-w-0">
                 <p className="text-xs sm:text-sm font-extrabold text-emerald-950 truncate">
-                  {appliedInvite.title}
+                  {activeInvite.title}
                 </p>
                 <p className="text-[11px] text-emerald-700 font-semibold">
-                  {appliedInvite.isComplimentary
+                  {activeInvite.isComplimentary
                     ? "Complimentary Partner Pass applied (100% off + Access Pass waived)"
-                    : `${appliedInvite.discountPercent}% partner referral discount applied automatically to your cart`}
+                    : `${activeInvite.discountPercent}% partner referral discount applied automatically to your cart`}
                   {inviteDiscountAmount > 0 ? ` — Saving £${inviteDiscountAmount.toFixed(2)}` : ""}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setAppliedInvite(null)}
+              onClick={() => {
+                setAppliedInvite(null);
+                setInviteDismissed(true);
+              }}
               aria-label="Remove invite"
               className="p-1 rounded-lg text-emerald-700 hover:bg-emerald-100 shrink-0 cursor-pointer"
             >
@@ -644,19 +733,27 @@ function TicketsContent() {
                       placeholder="Search events, cities, categories..."
                       className="w-full pl-9 pr-3 py-2 sm:py-2.5 bg-white rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500 text-xs sm:text-sm"
                       value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
+                      onChange={(e) => {
+                        setSearchTerm(e.target.value);
+                        setCurrentPage(1);
+                      }}
                     />
                   </div>
                   <div className="relative shrink-0">
                     <select
                       value={eventType}
-                      onChange={(e) => setEventType(e.target.value)}
+                      onChange={(e) => {
+                        setEventType(e.target.value);
+                        setCurrentPage(1);
+                      }}
                       className="appearance-none pl-3 pr-8 py-2 sm:py-2.5 bg-white border border-slate-200 rounded-xl font-bold text-slate-700 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
                     >
                       <option value="all">All Types</option>
-                      <option value="national">National</option>
-                      <option value="platform-led">Workshops</option>
-                      <option value="business-led">Exhibitor</option>
+                      {eventTypeOptions.map(type => (
+                        <option key={type} value={type}>
+                          {type.charAt(0).toUpperCase() + type.slice(1)}
+                        </option>
+                      ))}
                     </select>
                     <Filter className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 w-3.5 h-3.5 pointer-events-none" />
                   </div>
@@ -667,19 +764,34 @@ function TicketsContent() {
                   <div className="flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-orange-600 shrink-0" />
                     <span className="text-[11px] sm:text-xs font-bold text-slate-800">
-                      {isTokenValidated || hasPassInCart ? "Platform Pass Active ✓" : "Need an All-Access Season Pass?"}
+                      {activeTokenValidated || hasPassInCart ? "Platform Pass Active ✓" : "Need an All-Access Season Pass?"}
                     </span>
                   </div>
                   <button
                     onClick={() => setShowPassModal(true)}
                     className="px-3 py-1 bg-orange-600 text-white rounded-full text-[10px] sm:text-xs font-bold hover:bg-orange-700 transition-colors shrink-0"
                   >
-                    {isTokenValidated || hasPassInCart ? "View Pass" : "Get Pass"}
+                    {activeTokenValidated || hasPassInCart ? "View Pass" : "Get Pass"}
                   </button>
                 </div>
               </div>
+              {passesError && (
+                <p className="mb-3 text-[11px] font-bold text-red-600">Unable to load season passes: {passesError}</p>
+              )}
 
               {/* Events Grid - High Density with Vivid Thumbnails */}
+              {eventsLoading && (
+                <p className="mb-4 text-xs font-bold text-slate-500">Loading events...</p>
+              )}
+              {eventsError && (
+                <p className="mb-4 text-xs font-bold text-red-600">Unable to load events: {eventsError}</p>
+              )}
+              {!eventsLoading && !eventsError && paginatedEvents.length === 0 ? (
+                <div className="mb-6 rounded-2xl border border-slate-200 bg-white px-4 py-10 text-center">
+                  <p className="text-sm font-bold text-slate-900">No events available</p>
+                  <p className="mt-1 text-xs text-slate-500">Check back once events are published.</p>
+                </div>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-6 mb-6">
                 {paginatedEvents.map((event) => {
                   const isSelected = selectedEvents.includes(event.id);
@@ -696,7 +808,7 @@ function TicketsContent() {
                       {/* Thumbnail Header */}
                       <div className="h-32 sm:h-40 relative bg-slate-900 overflow-hidden">
                         <img
-                          src={event.fullImage}
+                          src={event.fullImage || "https://images.unsplash.com/photo-1540575467063-178a50c2df87?q=80&w=1200&auto=format&fit=crop"}
                           alt={event.name}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90"
                           loading="lazy"
@@ -721,7 +833,7 @@ function TicketsContent() {
                             <Calendar className="w-3 h-3 text-orange-400" /> {event.date.split(",")[0]}
                           </span>
                           <span className="text-xs font-extrabold bg-orange-600 px-2 py-0.5 rounded-md">
-                            £19
+                            £{event.price.toFixed(2)}
                           </span>
                         </div>
                       </div>
@@ -758,6 +870,7 @@ function TicketsContent() {
                   );
                 })}
               </div>
+              )}
 
               {/* Compact Pagination */}
               {totalPages > 1 && (
@@ -1010,7 +1123,7 @@ function TicketsContent() {
                     <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
                       <Zap className="w-3.5 h-3.5 text-orange-600" /> Redeem Access Pass Code
                     </span>
-                    {!isTokenValidated && (
+                    {!activeTokenValidated && (
                       <button
                         onClick={() => setShowPassModal(true)}
                         className="text-[11px] font-bold text-orange-600 hover:underline"
@@ -1020,30 +1133,42 @@ function TicketsContent() {
                     )}
                   </div>
                   <p className="text-[11px] text-slate-500 mb-2.5">
-                    Enter your Access Pass Token to waive the £75 season entry fee and deduct directly from your pass wallet.
+                    Enter your Access Pass Token to waive the season entry fee and deduct directly from your pass wallet.
                   </p>
                   <div className="flex gap-2">
                     <input
                       type="text"
-                      placeholder="e.g. GBX-TOKEN-2026"
+                      placeholder="Enter access token"
                       className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-orange-500 uppercase font-mono font-bold text-xs"
                       value={enteredToken}
                       onChange={(e) => setEnteredToken(e.target.value)}
                     />
                     <button
                       onClick={() => {
-                        if (enteredToken.trim().length > 3) {
-                          setIsTokenValidated(true);
+                        const code = enteredToken.trim().toLowerCase();
+                        const matched = invites.find(invite => invite.code.toLowerCase() === code);
+                        if (matched) {
+                          setAppliedInvite(matched);
+                          setInviteDismissed(true);
+                          setInviteError(null);
+                          if (matched.isComplimentary) setIsTokenValidated(true);
+                        } else {
+                          setInviteError("Invalid access token");
                         }
                       }}
                       className="px-4 py-2 bg-slate-900 text-white rounded-xl font-bold hover:bg-orange-600 transition-all text-xs shrink-0"
                     >
-                      {isTokenValidated ? "Validated ✓" : "Validate"}
+                      {activeTokenValidated ? "Validated ✓" : "Validate"}
                     </button>
                   </div>
-                  {isTokenValidated && (
+                  {activeTokenValidated && (
                     <p className="text-emerald-600 text-[11px] font-bold mt-2 flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5" /> Pass Token Active — £75 mandatory pass fee waived!
+                      <Check className="w-3.5 h-3.5" /> Pass Token Active — season pass fee waived!
+                    </p>
+                  )}
+                  {(activeInviteError || invitesError) && (
+                    <p className="text-red-600 text-[11px] font-bold mt-2">
+                      {activeInviteError || `Unable to load access tokens: ${invitesError}`}
                     </p>
                   )}
                 </div>
@@ -1088,8 +1213,8 @@ function TicketsContent() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!currentUser) {
-                        setShowAuthGateModal(true);
+                      if (!currentUser || !getStoredToken()) {
+                        router.replace("/login?redirect=/tickets");
                         return;
                       }
                       handleNext();
@@ -1110,7 +1235,7 @@ function TicketsContent() {
             </motion.div>
           )}
 
-          {/* STEP 2: PAYMENT (Official Stripe & PayPal Sandbox Hosted Checkout) */}
+          {/* STEP 2: PAYMENT */}
           {step === 2 && (
             <motion.div
               key="step2"
@@ -1123,15 +1248,15 @@ function TicketsContent() {
                 <div className="flex items-center justify-between mb-1">
                   <h2 className="text-base sm:text-xl font-extrabold text-slate-900">Select Payment Method</h2>
                   <span className="text-[10px] font-bold text-orange-700 bg-orange-100/80 px-2 py-0.5 rounded-full uppercase tracking-wider">
-                    Official Sandbox Mode
+                    Secure Payment
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mb-4">
-                  Pay securely via official Stripe Elements or PayPal Sandbox.
+                  Pay securely via Stripe or PayPal.
                 </p>
 
                 {/* Primary Method Selector (2 Clean Cards, 100% width grid) */}
-                <div className="grid grid-cols-2 gap-2.5 mb-4">
+                <div className="grid grid-cols-1 gap-2.5 mb-4">
                   <button
                     type="button"
                     onClick={() => {
@@ -1158,31 +1283,6 @@ function TicketsContent() {
                     <p className="text-[10px] text-slate-500 font-medium">Stripe & PayPal</p>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentType("wallet");
-                      setPaymentError(null);
-                    }}
-                    className={`p-3 rounded-2xl border-2 text-left transition-all cursor-pointer ${
-                      paymentType === "wallet"
-                        ? "border-orange-600 bg-orange-50/40 shadow-xs"
-                        : "border-slate-200 hover:border-slate-300 bg-white"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <div
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                          paymentType === "wallet" ? "bg-orange-600 text-white" : "bg-slate-100 text-slate-500"
-                        }`}
-                      >
-                        <Wallet className="w-4 h-4" />
-                      </div>
-                      {paymentType === "wallet" && <Check className="w-4 h-4 text-orange-600" />}
-                    </div>
-                    <p className="font-extrabold text-xs sm:text-sm text-slate-900">Expo Wallet</p>
-                    <p className="text-[10px] text-emerald-600 font-bold">Balance: £120.50</p>
-                  </button>
                 </div>
 
                 {/* WHEN CARD IS CHOSEN: STRIPE & PAYPAL POP OUT (Segmented Switcher) */}
@@ -1218,17 +1318,23 @@ function TicketsContent() {
                         }`}
                       >
                         <span className="font-black text-blue-600 italic text-xs">P</span>
-                        <span>PayPal Sandbox</span>
+                        <span>PayPal</span>
                       </button>
                     </div>
 
                     {/* STRIPE ELEMENTS (DIRECT EMBEDDED - NO DOUBLE CONTAINER) */}
                     {gatewayProvider === "stripe" && (
                       <div>
-                        {stripeInitLoading || !clientSecret ? (
+                        {!clientSecret ? (
                           <div className="py-6 flex flex-col items-center justify-center text-center">
-                            <Loader2 className="w-6 h-6 text-orange-600 animate-spin mb-2" />
-                            <p className="text-xs text-slate-500 font-bold">Mounting secure Stripe elements...</p>
+                            {paymentError ? (
+                              <p className="text-xs text-red-600 font-bold">{paymentError}</p>
+                            ) : (
+                              <>
+                                <Loader2 className="w-6 h-6 text-orange-600 animate-spin mb-2" />
+                                <p className="text-xs text-slate-500 font-bold">Mounting secure Stripe elements...</p>
+                              </>
+                            )}
                           </div>
                         ) : (
                           <Elements
@@ -1247,48 +1353,43 @@ function TicketsContent() {
                           >
                             <StripeCardForm
                               amount={finalPrice}
+                              disabled={!agreedToTerms}
                               onSuccess={(intentId) => {
-                                setPaymentVerified(true);
-                                setTransactionRef(intentId);
-                                setVerifiedDetails({ gateway: "Stripe Elements", intentId, amount: finalPrice });
-                                setStep(3);
+                                void confirmBooking("stripe", intentId, finalPrice, {
+                                  gateway: "Stripe",
+                                  intentId,
+                                  amount: finalPrice,
+                                });
                               }}
                               onError={(msg) => setPaymentError(msg)}
                             />
                           </Elements>
                         )}
-                        <p className="mt-2 text-[10px] text-slate-400 flex items-center gap-1">
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                          <span>Test with Stripe test cards (e.g. 4242 4242 4242 4242).</span>
-                        </p>
                       </div>
                     )}
 
-                    {/* PAYPAL SANDBOX POPUP */}
+                    {/* PAYPAL CHECKOUT */}
                     {gatewayProvider === "paypal" && (
                       <div className="space-y-3 pt-1">
                         <div className="p-3 bg-blue-50/70 border border-blue-200/80 rounded-xl text-xs text-blue-900">
                           <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-blue-200/60 font-bold">
-                            <span>PayPal Sandbox Checkout</span>
-                            <span className="font-mono text-[10px] bg-white px-1.5 py-0.5 rounded border border-blue-200">
-                              sandbox.paypal.com
-                            </span>
+                            <span>PayPal Checkout</span>
                           </div>
                           <p className="text-[11px] text-blue-800 leading-relaxed">
-                            Click below to approve checkout using your PayPal Sandbox buyer account. Captures in real-time.
+                            Click below to approve checkout with PayPal.
                           </p>
                         </div>
 
                         <button
                           type="button"
                           onClick={handlePaypalPopup}
-                          disabled={loading}
+                          disabled={loading || !agreedToTerms}
                           className="w-full py-3 bg-[#0070BA] hover:bg-[#005ea6] text-white font-bold rounded-full text-xs sm:text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                         >
                           {loading ? (
                             <>
                               <Loader2 className="w-4 h-4 animate-spin" />
-                              <span>Opening PayPal Sandbox...</span>
+                              <span>Opening PayPal...</span>
                             </>
                           ) : (
                             <>
@@ -1300,42 +1401,6 @@ function TicketsContent() {
                         </button>
                       </div>
                     )}
-                  </div>
-                )}
-
-                {/* WHEN WALLET IS CHOSEN */}
-                {paymentType === "wallet" && (
-                  <div className="space-y-3 mb-4 pt-1">
-                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1.5">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Wallet Balance:</span>
-                        <span className="font-bold text-slate-900">£120.50</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Order Total:</span>
-                        <span className="font-bold text-orange-600">£{finalPrice.toFixed(2)}</span>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLoading(true);
-                        setTimeout(() => {
-                          setPaymentVerified(true);
-                          setTransactionRef("TXN-CHS-" + Math.floor(10000 + Math.random() * 90000));
-                          setVerifiedDetails({ gateway: "CHS Unified Wallet", amount: finalPrice });
-                          setStep(3);
-                          setLoading(false);
-                        }, 500);
-                      }}
-                      disabled={loading}
-                      className="w-full py-3 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-full text-xs sm:text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <Wallet className="w-4 h-4" />
-                      <span>Pay £{finalPrice.toFixed(2)} with Wallet</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 )}
 
@@ -1383,7 +1448,13 @@ function TicketsContent() {
           )}
 
           {/* STEP 3: DIGITAL PASSPORT & CONFIRMATION */}
-          {step === 3 && (
+          {step === 3 && !paymentVerified && (
+            <div className="max-w-md mx-auto py-16 text-center">
+              <Loader2 className="w-7 h-7 mx-auto mb-3 animate-spin text-orange-600" />
+              <p className="text-xs font-bold text-slate-600">Confirming your order...</p>
+            </div>
+          )}
+          {step === 3 && paymentVerified && (
             <motion.div
               key="step3"
               initial={{ opacity: 0, scale: 0.95 }}
@@ -1395,7 +1466,7 @@ function TicketsContent() {
                 <div className="flex items-center justify-between mb-2 pb-2 border-b border-emerald-200/70">
                   <div className="flex items-center gap-1.5 text-emerald-900 font-black text-xs">
                     <Check className="w-4 h-4 text-emerald-600" />
-                    <span>Payment Verified (Sandbox)</span>
+                    <span>Payment Verified</span>
                   </div>
                   <span className="text-[10px] font-mono font-bold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded">
                     {transactionRef}
@@ -1405,7 +1476,9 @@ function TicketsContent() {
                   <div>
                     <p className="text-emerald-700/80 text-[10px] font-medium">Gateway & Channel</p>
                     <p className="font-bold text-slate-900">
-                      {verifiedDetails?.gateway || (paymentType === "wallet" ? "CHS Unified Wallet" : gatewayProvider === "paypal" ? "PayPal Sandbox" : "Stripe Elements")}
+                      {typeof verifiedDetails?.gateway === "string"
+                        ? verifiedDetails.gateway
+                        : gatewayProvider === "paypal" ? "PayPal" : "Stripe"}
                     </p>
                   </div>
                   <div className="text-right">
@@ -1431,7 +1504,9 @@ function TicketsContent() {
                 <div className="grid grid-cols-2 gap-3 mb-4 text-xs bg-white/5 p-3 rounded-xl">
                   <div>
                     <p className="text-slate-400 text-[9px] uppercase font-bold">Access Tier</p>
-                    <p className="font-bold text-orange-400">ALL-ACCESS PASS</p>
+                    <p className="font-bold text-orange-400">
+                      {hasPassInCart ? "ALL-ACCESS PASS" : `${cart.filter(item => item.type === "ticket").length} EVENT TICKET(S)`}
+                    </p>
                   </div>
                   <div>
                     <p className="text-slate-400 text-[9px] uppercase font-bold">Booked Assets</p>
@@ -1445,7 +1520,9 @@ function TicketsContent() {
                   </div>
                   <div className="text-right">
                     <p className="text-[9px] text-slate-400 font-bold uppercase">Passport ID</p>
-                    <p className="text-xs font-mono font-bold text-orange-400">GBX-2026-PASS</p>
+                    <p className="text-xs font-mono font-bold text-orange-400">
+                      {transactionRef ? transactionRef.slice(0, 18) : "PENDING"}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -1513,7 +1590,6 @@ function TicketsContent() {
         onClose={() => {
           setShowInfoModal(false);
           setSelectedEventInfo(null);
-          setActiveInfoTab("overview");
         }}
         title={selectedEventInfo?.name || "Event Details"}
       >
@@ -1521,7 +1597,7 @@ function TicketsContent() {
           <div className="space-y-4">
             <div className="relative rounded-xl overflow-hidden bg-slate-900 h-36 sm:h-48">
               <img
-                src={selectedEventInfo.fullImage}
+                src={selectedEventInfo.fullImage || "https://images.unsplash.com/photo-1540575467063-178a50c2df87?q=80&w=1200&auto=format&fit=crop"}
                 alt={selectedEventInfo.name}
                 className="w-full h-full object-cover opacity-80"
               />
@@ -1544,7 +1620,7 @@ function TicketsContent() {
             <div className="flex items-center justify-between pt-3 border-t border-slate-100">
               <div>
                 <p className="text-[10px] text-slate-400 uppercase font-bold">Entry Ticket</p>
-                <p className="text-lg font-black text-slate-900">£19.00</p>
+                <p className="text-lg font-black text-slate-900">£{Number(selectedEventInfo.price || 0).toFixed(2)}</p>
               </div>
               <button
                 onClick={() => {
@@ -1566,186 +1642,68 @@ function TicketsContent() {
         onClose={() => setShowPassModal(false)}
         title="Get Your Season Access Pass"
       >
-        <div>
-          {!showTokenScreen ? (
-            <div className="space-y-4">
-              <p className="text-xs text-slate-500">Unlock all exhibitor events, workshops, and instant booth rewards with a Season Pass.</p>
-
-              {passes.map((pass) => (
-                <div
-                  key={pass.id}
-                  className="p-4 rounded-2xl border-2 border-orange-600 bg-orange-50/40"
-                >
-                  <div className="flex justify-between items-center mb-1">
-                    <h3 className="text-sm font-extrabold text-slate-900">{pass.name}</h3>
-                    <span className="text-xl font-black text-orange-600">£{pass.price}</span>
-                  </div>
-                  <p className="text-slate-500 text-xs mb-2.5">{pass.description}</p>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {pass.features.slice(0, 4).map(f => (
-                      <div key={f} className="flex items-center gap-1 text-[10px] font-bold text-slate-700">
-                        <Check className="w-3 h-3 text-emerald-500 shrink-0" /> {f}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  onClick={() => setShowPassModal(false)}
-                  className="px-4 py-2.5 text-slate-500 font-bold text-xs rounded-full border border-slate-200"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const pass = passes[0];
-                    if (pass && !cart.some(i => i.id === pass.id)) {
-                      addToCart(pass, 'pass');
-                    }
-                    setShowPassModal(false);
-                    setShowPassSandboxCheckout(true);
-                  }}
-                  className="flex-1 py-2.5 bg-orange-600 text-white rounded-full font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-orange-700 transition-all shadow-md cursor-pointer"
-                >
-                  <span>Proceed to Sandbox Payment (£{passes[0]?.price || 75})</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="text-center py-4 space-y-4">
-              <div className="w-12 h-12 bg-emerald-100 rounded-full flex items-center justify-center mx-auto text-emerald-600">
-                <ShieldCheck className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-lg font-extrabold text-slate-900">Access Token Activated!</h3>
-                <p className="text-slate-500 text-xs">
-                  {passPaymentReceipt
-                    ? `Payment verified via ${passPaymentReceipt.gateway} (£${passPaymentReceipt.amount.toFixed(2)}). Your token is applied to your cart.`
-                    : "Your token is automatically applied to your cart."}
-                </p>
-                {passPaymentReceipt && (
-                  <p className="text-[10px] font-mono text-emerald-700 mt-1">
-                    Ref: {passPaymentReceipt.reference}
-                  </p>
-                )}
-              </div>
-
-              <div className="bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200 flex items-center justify-center gap-3">
-                <span className="text-lg font-mono font-black text-slate-900">{generatedToken}</span>
-                <button
-                  onClick={() => navigator.clipboard.writeText(generatedToken)}
-                  className="p-1.5 bg-white rounded-lg border border-slate-200 text-orange-600 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <button
-                onClick={() => {
-                  setShowPassModal(false);
-                  setShowTokenScreen(false);
-                }}
-                className="w-full py-2.5 bg-orange-600 text-white rounded-full font-bold text-xs shadow-md cursor-pointer"
-              >
-                Continue Booking
-              </button>
-            </div>
-          )}
-        </div>
-      </Modal>
-
-      {/* CHS AUTH GATE MODAL AT REVIEW -> PAYMENT (Temu / Jumia Checkout Pattern) */}
-      <Modal
-        isOpen={showAuthGateModal}
-        onClose={() => setShowAuthGateModal(false)}
-        title="Sign In or Register to Pay"
-        maxWidth="sm"
-      >
-        <div className="space-y-4 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mx-auto border border-orange-100">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
-          <div>
-            <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-              Account Required for Payment
-            </h3>
-            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              We need your Central Hub Solution (CHS) account to issue your digital Expo passport and send your receipt.
-            </p>
-          </div>
-
-          <div className="space-y-2.5 text-left">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-              <p className="text-[11px] font-bold text-slate-600">Already have an account?</p>
-              <a
-                href={`${CHS_BASE_URL}/login`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs"
-              >
-                <span>Sign in with CHS</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </a>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-              <p className="text-[11px] font-bold text-slate-600">Don&apos;t have an account yet?</p>
-              <a
-                href={`${CHS_BASE_URL}/register/customer`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <span>Register with CHS</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-slate-100">
+        {passes.length === 0 ? (
+          <div className="py-6 text-center">
+            <p className="text-sm font-bold text-slate-900">No season passes available</p>
+            <p className="mt-1 text-xs text-slate-500">Check back once passes are published.</p>
             <button
-              type="button"
-              onClick={() => {
-                const demoUser = {
-                  name: "Jane Doe",
-                  email: "customer@247gbs.com",
-                  role: "customer" as const
-                };
-                setStoredUser(demoUser);
-                setCurrentUser(demoUser);
-                setShowAuthGateModal(false);
-                handleNext();
-              }}
-              className="text-[11px] font-bold text-orange-600 hover:underline cursor-pointer"
+              onClick={() => setShowPassModal(false)}
+              className="mt-4 px-5 py-2.5 rounded-full border border-slate-200 text-xs font-bold text-slate-600"
             >
-              Continue with Demo Customer Sign In →
+              Close
             </button>
           </div>
-        </div>
-      </Modal>
+        ) : (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500">Unlock all exhibitor events, workshops, and booth rewards with a Season Pass.</p>
 
-      {/* REUSABLE STRIPE / PAYPAL / WALLET SANDBOX CHECKOUT FOR SEASON PASS */}
-      <SandboxCheckoutModal
-        isOpen={showPassSandboxCheckout}
-        onClose={() => setShowPassSandboxCheckout(false)}
-        title="Pay for Season Access Pass"
-        itemName={passes[0]?.name || "247GBS Season Access Pass"}
-        amount={Number(passes[0]?.price || 75)}
-        onPaymentSuccess={(result) => {
-          const token = "GBX-" + Math.random().toString(36).substring(2, 8).toUpperCase();
-          setPassPaymentReceipt(result);
-          setGeneratedToken(token);
-          setEnteredToken(token);
-          setIsTokenValidated(true);
-          setShowPassSandboxCheckout(false);
-          setShowPassModal(true);
-          setShowTokenScreen(true);
-        }}
-      />
+            {passes.map((pass) => (
+              <div key={pass.id} className="p-4 rounded-2xl border-2 border-orange-600 bg-orange-50/40">
+                <div className="flex justify-between items-center mb-1">
+                  <h3 className="text-sm font-extrabold text-slate-900">{pass.name}</h3>
+                  <span className="text-xl font-black text-orange-600">£{pass.price}</span>
+                </div>
+                <p className="text-slate-500 text-xs mb-2.5">{pass.description}</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {pass.features.slice(0, 4).map(f => (
+                    <div key={f} className="flex items-center gap-1 text-[10px] font-bold text-slate-700">
+                      <Check className="w-3 h-3 text-emerald-500 shrink-0" /> {f}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+
+            <div className="flex gap-2 pt-2">
+              <button
+                onClick={() => setShowPassModal(false)}
+                className="px-4 py-2.5 text-slate-500 font-bold text-xs rounded-full border border-slate-200"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentUser || !getStoredToken()) {
+                    router.replace("/login?redirect=/tickets");
+                    return;
+                  }
+                  const pass = passes[0];
+                  if (pass && !cart.some(i => i.id === pass.id)) {
+                    addToCart(pass, 'pass');
+                  }
+                  setShowPassModal(false);
+                  setStep(2);
+                }}
+                className="flex-1 py-2.5 bg-orange-600 text-white rounded-full font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-orange-700 transition-all shadow-md cursor-pointer"
+              >
+                <span>Proceed to Payment</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </main>
   );
 }

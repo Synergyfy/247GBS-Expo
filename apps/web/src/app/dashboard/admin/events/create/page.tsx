@@ -30,12 +30,22 @@ import {
 } from "lucide-react";
 import Tooltip from "@/app/component/Tooltip";
 import EventAgendaBuilder from "@/app/component/EventAgendaBuilder";
-import { DEFAULT_EVENT_TYPES, getStoredEventTypes } from "@/data/categories";
-import {
-  GlobalTicketTemplate,
-  DEFAULT_TICKET_TEMPLATES,
-  getStoredTicketTemplates
-} from "@/data/ticketTemplates";
+import { api, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+interface GlobalTicketTemplate {
+  id: string;
+  name: string;
+  access: string;
+  minPrice: number;
+  maxPrice: number;
+  isGiftOnly?: boolean;
+  priceRange: string;
+  status: "Active" | "Draft" | string;
+  commission?: string;
+  description?: string;
+}
 
 interface RegisteredBusiness {
   id: string;
@@ -46,159 +56,187 @@ interface RegisteredBusiness {
   location: string;
 }
 
-const REGISTERED_BUSINESSES: RegisteredBusiness[] = [
-  {
-    id: "biz_1",
-    name: "TechGlobal Solutions Ltd",
-    category: "Enterprise Cloud & AI",
-    cac: "RC-1234567",
-    status: "Premium",
-    location: "London, UK"
-  },
-  {
-    id: "biz_2",
-    name: "Acme Corporation Ltd",
-    category: "Supply Chain & B2B Cloud",
-    cac: "RC-884920",
-    status: "Verified",
-    location: "Manchester, UK"
-  },
-  {
-    id: "biz_3",
-    name: "Creative Wave Media",
-    category: "Digital Marketing & PR",
-    cac: "UK-998877",
-    status: "Verified",
-    location: "London, UK"
-  },
-  {
-    id: "biz_4",
-    name: "Apex Logistics UK",
-    category: "Freight & Fulfillment",
-    cac: "UK-771122",
-    status: "Verified",
-    location: "Birmingham, UK"
-  },
-  {
-    id: "biz_5",
-    name: "GreenEnergy Pro",
-    category: "CleanTech & Sustainability",
-    cac: "DE-443322",
-    status: "Standard",
-    location: "Berlin / UK Branch"
-  },
-  {
-    id: "biz_6",
-    name: "Finest Retail Corp",
-    category: "E-Commerce & Consumer Goods",
-    cac: "IN-112233",
-    status: "Premium",
-    location: "London, UK"
-  },
-  {
-    id: "biz_7",
-    name: "Skyline Media Group",
-    category: "Broadcast & Keynote Media",
-    cac: "UK-554433",
-    status: "Verified",
-    location: "Edinburgh, UK"
-  },
-  {
-    id: "biz_8",
-    name: "EcoTech Clean Solutions",
-    category: "Commercial Hygiene & Tech",
-    cac: "UK-221199",
-    status: "Verified",
-    location: "Leeds, UK"
-  }
+interface ApiBusinessUser {
+  id: string;
+  name?: string;
+  email?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  booth?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+const FALLBACK_TEMPLATE: GlobalTicketTemplate = {
+  id: "",
+  name: "No template configured",
+  access: "General",
+  minPrice: 0,
+  maxPrice: 0,
+  isGiftOnly: true,
+  priceRange: "GIFT ONLY",
+  status: "Draft",
+  commission: "",
+  description: ""
+};
+
+const DEFAULT_ACCESS_OPTIONS = [
+  "General",
+  "Full Hall + Lounge",
+  "Specific Booth",
+  "Keynote & Workshop Only",
+  "VIP All-Access Pass"
 ];
+
+function recordText(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function recordNumber(item: PlatformItem, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function mapTemplate(item: PlatformItem): GlobalTicketTemplate {
+  const minPrice = recordNumber(item, ["minPrice"], 0);
+  const maxPrice = recordNumber(item, ["maxPrice"], 0);
+  const isGiftOnly = item.isGiftOnly === true || maxPrice === 0;
+  return {
+    id: item.id,
+    name: recordText(item, ["name", "title"], "Untitled template"),
+    access: recordText(item, ["access"], "General"),
+    minPrice,
+    maxPrice,
+    isGiftOnly,
+    priceRange: recordText(item, ["priceRange"], isGiftOnly ? "GIFT ONLY" : `£${minPrice} - £${maxPrice}`),
+    status: recordText(item, ["statusText", "templateStatus"], "Active") as GlobalTicketTemplate["status"],
+    commission: recordText(item, ["commission"], ""),
+    description: recordText(item, ["description"], "")
+  };
+}
+
+function mapBusiness(record: ApiBusinessUser): RegisteredBusiness {
+  const booth = record.booth && typeof record.booth === "object" ? record.booth : {};
+  const tier = typeof booth.tier === "string" ? booth.tier : "";
+  const status: RegisteredBusiness["status"] =
+    tier === "Premium" || tier === "Verified"
+      ? tier
+      : typeof booth.status === "string" && booth.status.toUpperCase() === "APPROVED"
+        ? "Verified"
+        : "Standard";
+  const location =
+    typeof booth.city === "string"
+      ? booth.city
+      : typeof booth.location === "string"
+        ? booth.location
+        : "Digital Expo Hall";
+  const cac =
+    typeof booth.cac === "string"
+      ? booth.cac
+      : typeof booth.registrationNumber === "string"
+        ? booth.registrationNumber
+        : "";
+
+  return {
+    id: record.id,
+    name: record.name || "Unnamed business",
+    category: typeof booth.category === "string" ? booth.category : "Exhibitor",
+    cac,
+    status,
+    location
+  };
+}
 
 export default function AdminCreateEventPage() {
   const router = useRouter();
-  const [step, setStep] = useState(1);
+  const typesResource = usePlatformResource<PlatformItem>("event_type");
+  const templatesResource = usePlatformResource<PlatformItem>("ticket_template");
+  const accessLevelsResource = usePlatformResource<PlatformItem>("ticket_access_level");
+  const businessesResource = useApiResource<ApiBusinessUser[]>("/admin/businesses");
 
-  // Step 1: Scope, Schedule & Format
+  const [step, setStep] = useState(1);
   const [ownershipType, setOwnershipType] = useState<"platform" | "national" | "business">("platform");
   const [isOwnershipOpen, setIsOwnershipOpen] = useState(true);
   const [title, setTitle] = useState("");
-  const [eventType, setEventType] = useState("Workshop");
-  const [availableTypes, setAvailableTypes] = useState<string[]>(DEFAULT_EVENT_TYPES);
-
-  useEffect(() => {
-    const loaded = getStoredEventTypes();
-    setAvailableTypes(loaded);
-    if (loaded.length > 0) {
-      setEventType(loaded[0]);
-    }
-    const handleSync = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail)) {
-        setAvailableTypes(e.detail);
-        if (!e.detail.includes(eventType) && e.detail.length > 0) {
-          setEventType(e.detail[0]);
-        }
-      }
-    };
-    window.addEventListener("event_types_changed", handleSync);
-    window.addEventListener("event_categories_changed", handleSync);
-    return () => {
-      window.removeEventListener("event_types_changed", handleSync);
-      window.removeEventListener("event_categories_changed", handleSync);
-    };
-  }, []);
+  const [eventType, setEventType] = useState("");
+  const [availableTypes, setAvailableTypes] = useState<string[]>([]);
   const [format, setFormat] = useState<"virtual" | "physical" | "hybrid">("virtual");
   const [isFormatOpen, setIsFormatOpen] = useState(true);
-  const [eventDate, setEventDate] = useState("2026-10-18");
+  const [eventDate, setEventDate] = useState("");
   const [startTime, setStartTime] = useState("14:00");
   const [endTime, setEndTime] = useState("16:00");
   const [timezone, setTimezone] = useState("GMT (UK)");
-  const [virtualLink, setVirtualLink] = useState("https://meet.google.com/exp-gbs-2026");
-  const [physicalVenue, setPhysicalVenue] = useState("ExCeL London, Hall 4, Royal Victoria Dock, E16 1XL");
+  const [virtualLink, setVirtualLink] = useState("");
+  const [physicalVenue, setPhysicalVenue] = useState("");
   const [physicalSpaces, setPhysicalSpaces] = useState("250");
   const [capacity, setCapacity] = useState("500");
-
-  // Step 2: Business Assignment ("On Behalf Of" Search & Multi-Select)
   const [businessSearch, setBusinessSearch] = useState("");
-  const [selectedBusinessIds, setSelectedBusinessIds] = useState<string[]>(["biz_1"]);
-
-  // Step 3: Tickets & Pricing
-  const [ticketTemplates, setTicketTemplates] = useState<GlobalTicketTemplate[]>(DEFAULT_TICKET_TEMPLATES);
+  const [selectedBusinessIds, setSelectedBusinessIds] = useState<string[]>([]);
+  const [ticketTemplates, setTicketTemplates] = useState<GlobalTicketTemplate[]>([]);
   const [pricingType, setPricingType] = useState<"free" | "paid">("free");
-  const [selectedTemplateId, setSelectedTemplateId] = useState("tpl-general");
-  const [ticketPrice, setTicketPrice] = useState<number>(25);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [ticketPrice, setTicketPrice] = useState(0);
   const [description, setDescription] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    const list = getStoredTicketTemplates();
+    const list = (typesResource.data ?? [])
+      .map((item) => recordText(item, ["name", "label", "value", "key"], ""))
+      .filter(Boolean);
+    setAvailableTypes(list);
+    setEventType((current) => (list.includes(current) ? current : list[0] ?? ""));
+  }, [typesResource.data]);
+
+  useEffect(() => {
+    const list = (templatesResource.data ?? []).map(mapTemplate);
     setTicketTemplates(list);
-    if (list.length > 0 && !list.some((t) => t.id === selectedTemplateId)) {
-      setSelectedTemplateId(list[0].id);
-      setTicketPrice(list[0].defaultPrice ?? (list[0].isGiftOnly || list[0].maxPrice === 0 ? 0 : Math.round((list[0].minPrice + list[0].maxPrice) / 2)));
-    }
+    const selected = list[0];
+    setSelectedTemplateId((current) => (list.some((item) => item.id === current) ? current : selected?.id ?? ""));
+    setTicketPrice((current) => {
+      const currentPrice = Number(current);
+      if (
+        selected &&
+        (Number.isNaN(currentPrice) ||
+          currentPrice < selected.minPrice ||
+          currentPrice > selected.maxPrice)
+      ) {
+        return selected.isGiftOnly || selected.maxPrice === 0
+          ? 0
+          : Math.round((selected.minPrice + selected.maxPrice) / 2);
+      }
+      return current;
+    });
+  }, [templatesResource.data]);
 
-    const handleSync = (e: any) => {
-      const updated = e?.detail && Array.isArray(e.detail) ? e.detail : getStoredTicketTemplates();
-      setTicketTemplates(updated);
-    };
-
-    window.addEventListener("ticket_templates_changed", handleSync);
-    window.addEventListener("storage", handleSync);
-    return () => {
-      window.removeEventListener("ticket_templates_changed", handleSync);
-      window.removeEventListener("storage", handleSync);
-    };
-  }, []);
+  const accessOptionsFromApi = (accessLevelsResource.data ?? [])
+    .map((item) => recordText(item, ["name", "label", "value", "key"], ""))
+    .filter(Boolean);
+  const accessOptions = accessOptionsFromApi.length > 0 ? accessOptionsFromApi : DEFAULT_ACCESS_OPTIONS;
+  const businesses = (businessesResource.data ?? []).map(mapBusiness);
 
   const activeTemplate =
     ticketTemplates.find((t) => t.id === selectedTemplateId) ||
     ticketTemplates[0] ||
-    DEFAULT_TICKET_TEMPLATES[0];
+    FALLBACK_TEMPLATE;
 
   const isPriceValid =
     pricingType === "free" ||
     (ticketPrice >= activeTemplate.minPrice && ticketPrice <= activeTemplate.maxPrice);
 
-  const filteredBusinesses = REGISTERED_BUSINESSES.filter(
+  const filteredBusinesses = businesses.filter(
     (b) =>
       b.name.toLowerCase().includes(businessSearch.toLowerCase()) ||
       b.category.toLowerCase().includes(businessSearch.toLowerCase()) ||
@@ -229,19 +267,67 @@ export default function AdminCreateEventPage() {
       if (tpl.isGiftOnly || tpl.maxPrice === 0) {
         setTicketPrice(0);
       } else {
-        const def = tpl.defaultPrice ?? Math.round((tpl.minPrice + tpl.maxPrice) / 2);
-        setTicketPrice(def);
+        setTicketPrice(Math.round((tpl.minPrice + tpl.maxPrice) / 2));
       }
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isPriceValid || !title.trim()) return;
-    setSubmitted(true);
-    setTimeout(() => {
-      router.push("/dashboard/admin/events");
-    }, 1500);
+    setSubmitError(null);
+    if (!title.trim() || !eventType) {
+      setSubmitError("Add an event title and select an event type.");
+      return;
+    }
+    if (!eventDate) {
+      setSubmitError("Select an event date.");
+      return;
+    }
+    if (!isPriceValid) {
+      setSubmitError(`Ticket price must be between £${activeTemplate.minPrice} and £${activeTemplate.maxPrice}.`);
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const organizer =
+        ownershipType === "business"
+          ? businesses
+              .filter((biz) => selectedBusinessIds.includes(biz.id))
+              .map((biz) => biz.name)
+              .join(", ") || "247GBS Partner Network"
+          : "247GBS Platform";
+      const price = pricingType === "free" ? 0 : ticketPrice;
+      await api.post("/event", {
+        name: title.trim(),
+        description: description.trim() || "Official 247GBS Expo event session.",
+        startDate: `${eventDate}T${startTime}:00`,
+        endDate: `${eventDate}T${endTime}:00`,
+        location: format === "virtual" ? virtualLink || "Virtual Expo" : physicalVenue || "Digital Expo Hall",
+        category: ownershipType === "national" ? "National Expo" : "Platform Event",
+        type: eventType,
+        organizer,
+        fullImage: "",
+        videoUrl: virtualLink || "",
+        benefits: [],
+        rating: 0,
+        reviews: 0,
+        status: "PUBLISHED",
+        price,
+        capacity: Number(capacity) || 0,
+        format,
+        ticketTemplateId: activeTemplate.id || null,
+        timezone
+      });
+      setSubmitted(true);
+      setTimeout(() => {
+        router.push("/dashboard/admin/events");
+      }, 700);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Unable to publish event");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -260,6 +346,7 @@ export default function AdminCreateEventPage() {
         <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
           Orchestrate platform-wide workshops, flagship seasonal summits, or host events on behalf of businesses.
         </p>
+        {submitError && <p className="text-[11px] font-medium text-red-600 mt-1">{submitError}</p>}
       </div>
 
       {/* Streamlined Timeline Stepper */}
@@ -763,7 +850,9 @@ export default function AdminCreateEventPage() {
                 <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 bg-white">
                   {filteredBusinesses.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400">
-                      No businesses found matching &quot;{businessSearch}&quot;.
+                      {businessSearch
+                        ? `No businesses found matching "${businessSearch}".`
+                        : "No registered businesses available."}
                     </div>
                   ) : (
                     filteredBusinesses.map((biz) => {
@@ -1069,7 +1158,7 @@ export default function AdminCreateEventPage() {
                     selectedBusinessIds.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
                         {selectedBusinessIds.map((id) => {
-                          const biz = REGISTERED_BUSINESSES.find((b) => b.id === id);
+                          const biz = businesses.find((b) => b.id === id);
                           if (!biz) return null;
                           return (
                             <span
@@ -1108,10 +1197,11 @@ export default function AdminCreateEventPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-orange-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-orange-700 cursor-pointer shadow-md transition-all inline-flex items-center gap-1.5 whitespace-nowrap"
+                  disabled={isSubmitting}
+                  className="px-5 py-2 bg-orange-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-orange-700 cursor-pointer shadow-md transition-all inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Publish</span>
+                  <span>{isSubmitting ? "Publishing..." : "Publish"}</span>
                 </button>
               </div>
             </div>

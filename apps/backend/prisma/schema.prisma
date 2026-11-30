@@ -11,6 +11,10 @@ enum Role {
   ADMIN
   BUSINESS
   CUSTOMER
+  AGENT
+  CONSULTANT
+  ACCOUNT_MANAGER
+  PARTNER
 }
 
 enum EventStatus {
@@ -88,12 +92,38 @@ enum DiscountType {
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
-  password      String
+  password      String?
   name          String?
   role          Role      @default(CUSTOMER)
   qrCode        String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+
+  // ── MCOM Central identity (JIT-provisioned via SSO) ──────────────────────
+  mcomUserId       String?   @unique
+  profileType      String?
+  isAffiliate      Boolean   @default(false)
+  firstName        String?
+  lastName         String?
+  fullName         String?
+  jobTitle         String?
+  phone            String?
+  address          String?
+  postcode         String?
+  country          String?
+  companyName      String?
+  companyType      String?
+  companyIndustry  String?
+  companyWebsite   String?
+  companyLogo      String?
+  membershipLevel  String?
+  membershipTier   String?
+  membershipStatus String?
+  membershipExpiresAt  DateTime?
+  trialAccessExpiresAt DateTime?
+  businessProfile  Json?
+  roleProfile      Json?
+  mcomLastSyncedAt DateTime?
 
   // Profile extensions
   booth         Booth?
@@ -662,5 +692,20 @@ model SupportChatMessage {
   senderType String             // BUSINESS, SUPPORT
   content    String
   createdAt  DateTime           @default(now())
+}
+
+model PlatformRecord {
+  id        String   @id @default(cuid())
+  kind      String
+  key       String?
+  ownerId   String?
+  status    String   @default("ACTIVE")
+  data      Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([kind, key])
+  @@index([kind, ownerId])
+  @@index([kind, status])
 }
 

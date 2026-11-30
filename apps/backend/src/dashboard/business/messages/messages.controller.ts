@@ -7,25 +7,32 @@ import { GetUser } from '../../../auth/get-user.decorator';
 
 @Controller('dashboard/business/messages')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles('BUSINESS_OWNER', 'VENDOR')
+@Roles('BUSINESS', 'ADMIN')
 export class MessagesController {
-    constructor(private readonly messagesService: MessagesService) { }
+  constructor(private readonly messagesService: MessagesService) {}
 
-    @Get('threads')
-    async getThreads(@GetUser('userId') userId: string) {
-        return this.messagesService.getThreads(userId);
-    }
+  @Get('threads')
+  async getThreads(@GetUser('userId') userId: string) {
+    return this.messagesService.getThreads(userId);
+  }
 
-    @Get('threads/:id')
-    async getThreadMessages(@GetUser('userId') userId: string, @Param('id') threadId: string) {
-        return this.messagesService.getMessages(userId, threadId);
-    }
+  @Get('threads/:id')
+  async getThreadMessages(
+    @GetUser('userId') userId: string,
+    @Param('id') threadId: string,
+  ) {
+    return this.messagesService.getMessages(userId, threadId);
+  }
 
-    @Post('send')
-    async sendMessage(
-        @GetUser('userId') userId: string,
-        @Body() body: { targetUserId: string; content: string }
-    ) {
-        return this.messagesService.sendMessage(userId, body.targetUserId, body.content);
-    }
+  @Post('send')
+  async sendMessage(
+    @GetUser('userId') userId: string,
+    @Body() body: { targetUserId: string; content: string },
+  ) {
+    return this.messagesService.sendMessage(
+      userId,
+      body.targetUserId,
+      body.content,
+    );
+  }
 }

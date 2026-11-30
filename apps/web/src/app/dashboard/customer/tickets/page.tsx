@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Calendar,
@@ -12,77 +12,164 @@ import {
   ShieldCheck,
   Check,
   ChevronDown,
-  ArrowRight
+  ArrowRight,
 } from "lucide-react";
 import Modal from "@/app/component/Modal";
+import { eventApi, ordersApi, type ExpoApiEvent, type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+import { getStoredUser } from "@/lib/auth";
+import {
+  asArray,
+  formatDate,
+  recordText,
+  type TicketRecord,
+} from "../customerApi";
 
-interface TicketData {
+interface TicketView {
   id: string;
+  eventId: string;
   event: string;
   type: string;
   date: string;
-  time?: string;
   location: string;
   status: "Active" | "Confirmed" | "Used";
   bundle: string[];
   qrCode: string;
+  raw: TicketRecord;
 }
 
-const activeTickets: TicketData[] = [
-  {
-    id: "T-88219",
-    event: "Global Innovation Fair (Spring 2026)",
-    type: "VIP All-Season Pass",
-    date: "Apr 10 – Apr 19, 2026",
-    location: "Virtual Main Hall & All Booths",
-    status: "Active",
-    bundle: ["Waives £75 Season Entry Fee", "VIP Networking Lounge", "100 MCOM Reward Pts"],
-    qrCode: "GBX-88219-X22"
-  },
-  {
-    id: "T-99402",
-    event: "AI Workshop: Future of Retail",
-    type: "Executive Workshop Pass",
-    date: "Apr 12, 2026",
-    time: "02:00 PM",
-    location: "Workshop Room A",
-    status: "Confirmed",
-    bundle: ["Live Q&A Access", "Session Recording"],
-    qrCode: "WRK-99402-A12"
-  }
-];
-
-const pastTickets: TicketData[] = [
-  {
-    id: "T-10023",
-    event: "Winter Tech Expo 2025",
-    type: "Standard Visitor Pass",
-    date: "Dec 05 – Dec 14, 2025",
-    location: "Virtual Main Hall",
-    status: "Used",
-    bundle: [],
-    qrCode: "OLD-10023"
-  }
-];
-
 export default function MyTicketsPage() {
+  const [tickets, setTickets] = useState<TicketView[]>([]);
+  const [events, setEvents] = useState<ExpoApiEvent[]>([]);
+  const [orders, setOrders] = useState<PlatformItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState("active");
-  const [selectedTicket, setSelectedTicket] = useState<TicketData | null>(null);
+  const [selectedTicket, setSelectedTicket] = useState<TicketView | null>(null);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [rating, setRating] = useState(0);
   const [reviewText, setReviewText] = useState("");
   const [expandedBundleId, setExpandedBundleId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  const tickets = activeTab === "active" ? activeTickets : pastTickets;
+  const feedbackResource = usePlatformResource<PlatformItem>("customer_ticket");
+  const rewardResource = usePlatformResource<PlatformItem>("customer_reward");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    Promise.all([
+      ordersApi.myTickets(),
+      eventApi.myTickets().catch(() => []),
+      eventApi.list().catch(() => []),
+      ordersApi.myOrders().catch(() => []),
+    ])
+      .then(([orderTickets, eventTickets, eventList, orderList]) => {
+        if (!active) return;
+        const merged = [
+          ...asArray<TicketRecord>(orderTickets),
+          ...asArray<TicketRecord>(eventTickets),
+        ];
+        const deduped = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        const apiEvents = asArray<ExpoApiEvent>(eventList);
+        setEvents(apiEvents);
+        setOrders(asArray<PlatformItem>(orderList));
+        setTickets(
+          deduped.map((ticket) => {
+            const eventId = recordText(ticket, ["eventId"], "");
+            const event = ticket.event || apiEvents.find((item) => item.id === eventId) || null;
+            const tierName = recordText(ticket.tier || {}, ["name", "type"], "");
+            const type = recordText(ticket, ["type"], tierName || "Event Pass");
+            const used = ticket.scanned === true || recordText(ticket, ["status"], "").toLowerCase() === "used";
+            const date = event ? formatDate(event.startDate) : formatDate(ticket.createdAt);
+            return {
+              id: ticket.id,
+              eventId,
+              event: recordText(event as Record<string, unknown> | null, ["name", "title"], "Event"),
+              type,
+              date,
+              location: recordText(event as Record<string, unknown> | null, ["location"], "Venue TBC"),
+              status: used ? "Used" : "Active",
+              bundle: Array.isArray(event?.benefits) ? event.benefits.slice(0, 4) : [],
+              qrCode: recordText(ticket, ["code", "qrCode"], ticket.id).toUpperCase(),
+              raw: ticket,
+            } satisfies TicketView;
+          }),
+        );
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Unable to load tickets");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const activeTickets = useMemo(
+    () => tickets.filter((ticket) => ticket.status !== "Used"),
+    [tickets],
+  );
+  const pastTickets = useMemo(
+    () => tickets.filter((ticket) => ticket.status === "Used"),
+    [tickets],
+  );
+  const displayed = activeTab === "active" ? activeTickets : pastTickets;
+
+  const orderTotal = orders.reduce((sum, order) => {
+    const value = order.totalAmount ?? order.amount;
+    return sum + (typeof value === "number" ? value : Number(value ?? 0));
+  }, 0);
+
+  const handleSubmitFeedback = async () => {
+    if (!selectedTicket || rating === 0) return;
+    setIsSaving(true);
+    setActionError(null);
+    try {
+      const user = getStoredUser();
+      await feedbackResource.create({
+        recordType: "event_review",
+        eventId: selectedTicket.eventId,
+        ticketId: selectedTicket.id,
+        user: user?.name || "Attendee",
+        rating,
+        review: reviewText.trim(),
+      });
+      await rewardResource.create({
+        recordType: "event_feedback_reward",
+        eventId: selectedTicket.eventId,
+        points: 20,
+        description: `Feedback for ${selectedTicket.event}`,
+      });
+      setIsSubmitted(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Unable to submit review");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const closeFeedback = () => {
+    setShowFeedbackModal(false);
+    setSelectedTicket(null);
+    setRating(0);
+    setReviewText("");
+    setIsSubmitted(false);
+    setActionError(null);
+  };
 
   return (
     <div className="max-w-7xl mx-auto space-y-4 sm:space-y-5">
-      {/* Compact Header */}
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
-            My Tickets & Season Passes
+            My Tickets &amp; Season Passes
           </h1>
           <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
             Manage your event access codes, QR passes, and seasonal wallet benefits.
@@ -97,7 +184,12 @@ export default function MyTicketsPage() {
         </Link>
       </div>
 
-      {/* Horizontal Scrollable Tabs */}
+      {(error || actionError || feedbackResource.error || rewardResource.error) && (
+        <div className="rounded-xl border border-red-100 bg-white px-3.5 py-2.5 text-[11px] font-semibold text-red-600">
+          {actionError || error || feedbackResource.error || rewardResource.error}
+        </div>
+      )}
+
       <div className="flex gap-5 border-b border-slate-200">
         <button
           type="button"
@@ -123,20 +215,16 @@ export default function MyTicketsPage() {
         </button>
       </div>
 
-      {/* Ticket Grid (Clean Colored Text Metadata + Collapsible Benefits) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5 items-start">
-        {tickets.map((ticket) => {
+        {displayed.map((ticket) => {
           const isBundleOpen = expandedBundleId === ticket.id;
           return (
             <div
               key={ticket.id}
               className={`bg-white rounded-2xl border p-4 sm:p-5 transition-all shadow-2xs ${
-                ticket.status === "Active"
-                  ? "border-orange-200/90"
-                  : "border-slate-200/80"
+                ticket.status === "Active" ? "border-orange-200/90" : "border-slate-200/80"
               }`}
             >
-              {/* Top Row: Pass Type • Code + Status (Colored Text, No Pills) */}
               <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider mb-1">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
                   <span className="text-orange-600 truncate">{ticket.type}</span>
@@ -148,8 +236,8 @@ export default function MyTicketsPage() {
                     ticket.status === "Active"
                       ? "text-emerald-600"
                       : ticket.status === "Confirmed"
-                      ? "text-blue-600"
-                      : "text-slate-400"
+                        ? "text-blue-600"
+                        : "text-slate-400"
                   }`}
                 >
                   {ticket.status}
@@ -164,7 +252,6 @@ export default function MyTicketsPage() {
                 <span className="flex items-center gap-1">
                   <Calendar className="w-3 h-3 text-slate-400" />
                   {ticket.date}
-                  {ticket.time && ` • ${ticket.time}`}
                 </span>
                 <span className="flex items-center gap-1">
                   <MapPin className="w-3 h-3 text-slate-400" />
@@ -172,7 +259,6 @@ export default function MyTicketsPage() {
                 </span>
               </div>
 
-              {/* Collapsible Included Benefits */}
               {ticket.bundle.length > 0 && (
                 <div className="mb-3 border-t border-slate-100 pt-2.5">
                   <button
@@ -190,7 +276,7 @@ export default function MyTicketsPage() {
                     />
                   </button>
                   {isBundleOpen && (
-                    <ul className="mt-2 space-y-1 bg-slate-50 p-2.5 rounded-xl text-[11px] font-medium text-slate-600">
+                    <ul className="mt-2 space-y-1 text-[11px] font-medium text-slate-600">
                       {ticket.bundle.map((item) => (
                         <li key={item} className="flex items-center gap-1.5">
                           <Check className="w-3 h-3 text-orange-600 shrink-0" />
@@ -202,9 +288,8 @@ export default function MyTicketsPage() {
                 </div>
               )}
 
-              {/* Actions Footer */}
               <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
-                {ticket.status === "Active" || ticket.status === "Confirmed" ? (
+                {ticket.status !== "Used" ? (
                   <>
                     <button
                       type="button"
@@ -212,23 +297,20 @@ export default function MyTicketsPage() {
                       className="flex-1 bg-slate-900 text-white py-2 rounded-xl font-bold text-xs hover:bg-orange-600 transition-all flex items-center justify-center gap-1.5"
                     >
                       <QrCode className="w-3.5 h-3.5" />
-                      <span>View QR & Code</span>
+                      <span>View QR &amp; Code</span>
                     </button>
-                    {ticket.status === "Active" && (
-                      <Link
-                        href="/dashboard/customer/events/spring2026/lobby"
-                        className="px-3 py-2 bg-orange-600 text-white rounded-xl font-bold text-xs hover:bg-orange-700 transition-all inline-flex items-center gap-1"
-                      >
-                        <span>Enter Lobby</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </Link>
-                    )}
+                    <Link
+                      href={`/dashboard/customer/events/${ticket.eventId}/lobby`}
+                      className="px-3 py-2 bg-orange-600 text-white rounded-xl font-bold text-xs hover:bg-orange-700 transition-all inline-flex items-center gap-1"
+                    >
+                      <span>Enter Lobby</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </Link>
                     <button
                       type="button"
                       onClick={() => {
                         const content = [
-                          `247GBS DIGITAL EXPO — OFFICIAL ACCESS PASS`,
-                          `==========================================`,
+                          "247GBS DIGITAL EXPO — OFFICIAL ACCESS PASS",
                           `Event:    ${ticket.event}`,
                           `Pass:     ${ticket.type}`,
                           `Pass ID:  ${ticket.id}`,
@@ -261,7 +343,7 @@ export default function MyTicketsPage() {
                     }}
                     className="flex-1 bg-slate-100 text-slate-700 py-2 rounded-xl font-bold text-xs hover:bg-orange-600 hover:text-white transition-all"
                   >
-                    Rate Past Event (+20 MCOM Pts)
+                    Rate Past Event
                   </button>
                 )}
               </div>
@@ -270,8 +352,7 @@ export default function MyTicketsPage() {
         })}
       </div>
 
-      {/* Empty State */}
-      {tickets.length === 0 && (
+      {!loading && displayed.length === 0 && (
         <div className="text-center py-10 bg-white rounded-2xl border border-dashed border-slate-200">
           <History className="w-7 h-7 text-slate-300 mx-auto mb-2" />
           <h3 className="text-xs sm:text-sm font-bold text-slate-900 mb-0.5">No tickets found</h3>
@@ -281,7 +362,17 @@ export default function MyTicketsPage() {
         </div>
       )}
 
-      {/* Compact QR Modal */}
+      {loading && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-[11px] text-slate-500">
+          Loading tickets...
+        </div>
+      )}
+
+      <div className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-[11px] text-slate-500">
+        Order spend across {orders.length} persisted order{orders.length === 1 ? "" : "s"}:{" "}
+        <span className="font-bold text-slate-900">£{orderTotal.toFixed(2)}</span>
+      </div>
+
       <Modal
         isOpen={!!selectedTicket && !showFeedbackModal}
         onClose={() => setSelectedTicket(null)}
@@ -301,14 +392,15 @@ export default function MyTicketsPage() {
 
                 <div className="bg-white p-3 rounded-xl w-32 h-32 mx-auto mb-3 flex items-center justify-center">
                   <div className="grid grid-cols-6 gap-0.5 w-full h-full">
-                    {[...Array(36)].map((_, i) => (
-                      <div
-                        key={i}
-                        className={`w-full h-full ${
-                          i % 2 === 0 || i % 3 === 0 ? "bg-slate-900" : "bg-transparent"
-                        }`}
-                      />
-                    ))}
+                    {Array.from({ length: 36 }, (_, i) => {
+                      const code = selectedTicket.qrCode.charCodeAt(i % selectedTicket.qrCode.length) || 0;
+                      return (
+                        <div
+                          key={i}
+                          className={`w-full h-full ${(code + i) % 3 === 0 ? "bg-slate-900" : "bg-transparent"}`}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -317,7 +409,7 @@ export default function MyTicketsPage() {
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-left bg-slate-50 p-3 rounded-xl border border-slate-100 text-[11px]">
+            <div className="grid grid-cols-2 gap-3 text-left border border-slate-100 p-3 rounded-xl text-[11px]">
               <div>
                 <p className="text-[9px] font-bold text-slate-400 uppercase">Access Tier</p>
                 <p className="font-bold text-slate-900">{selectedTicket.type}</p>
@@ -325,7 +417,7 @@ export default function MyTicketsPage() {
               <div>
                 <p className="text-[9px] font-bold text-slate-400 uppercase">Verification</p>
                 <p className="font-bold text-emerald-600 flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3" /> Encrypted QR
+                  <ShieldCheck className="w-3 h-3" /> Persisted Pass
                 </p>
               </div>
             </div>
@@ -336,16 +428,9 @@ export default function MyTicketsPage() {
         )}
       </Modal>
 
-      {/* Compact Feedback Modal */}
       <Modal
         isOpen={showFeedbackModal}
-        onClose={() => {
-          setShowFeedbackModal(false);
-          setSelectedTicket(null);
-          setRating(0);
-          setReviewText("");
-          setIsSubmitted(false);
-        }}
+        onClose={closeFeedback}
         title={isSubmitted ? "Feedback Submitted" : "Rate Event Experience"}
       >
         {selectedTicket && (
@@ -357,7 +442,7 @@ export default function MyTicketsPage() {
                     {selectedTicket.event}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Earn +20 MCOM Reward Points for sharing your feedback.
+                    Earn 20 MCOM Reward Points for sharing your feedback.
                   </p>
                 </div>
 
@@ -370,6 +455,7 @@ export default function MyTicketsPage() {
                       className={`text-2xl transition-transform hover:scale-110 ${
                         rating >= star ? "text-amber-400" : "text-slate-200"
                       }`}
+                      aria-label={`Rate ${star} stars`}
                     >
                       ★
                     </button>
@@ -386,11 +472,11 @@ export default function MyTicketsPage() {
 
                 <button
                   type="button"
-                  onClick={() => setIsSubmitted(true)}
-                  disabled={rating === 0}
+                  onClick={() => void handleSubmitFeedback()}
+                  disabled={rating === 0 || isSaving}
                   className="w-full py-2.5 bg-slate-900 text-white rounded-xl font-bold text-xs hover:bg-orange-600 transition-all disabled:opacity-50"
                 >
-                  Submit Review
+                  {isSaving ? "Submitting..." : "Submit Review"}
                 </button>
               </>
             ) : (
@@ -400,17 +486,11 @@ export default function MyTicketsPage() {
                 </div>
                 <h3 className="text-sm font-bold text-slate-900">Thank You!</h3>
                 <p className="text-xs text-slate-500">
-                  +20 MCOM Points have been credited to your MCOM Rewards balance.
+                  20 MCOM Points have been credited to your rewards ledger.
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowFeedbackModal(false);
-                    setSelectedTicket(null);
-                    setIsSubmitted(false);
-                    setRating(0);
-                    setReviewText("");
-                  }}
+                  onClick={closeFeedback}
                   className="w-full py-2.5 bg-orange-600 text-white rounded-xl font-bold text-xs hover:bg-orange-700 transition-all"
                 >
                   Back to Pass Wallet

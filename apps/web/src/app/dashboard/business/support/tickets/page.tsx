@@ -2,69 +2,80 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Plus, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, Plus } from "lucide-react";
 import Modal from "@/app/component/Modal";
+import { api, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+import ResourceState, { recordText } from "../../_components/resource-state";
+
+interface SupportSession {
+    id: string;
+    status: string;
+    subject?: string;
+    updatedAt?: string;
+    createdAt?: string;
+}
 
 export default function BusinessSupportTicketsPage() {
+    const chatsResource = useApiResource<SupportSession[]>("/dashboard/business/support/chat");
+    const metaResource = usePlatformResource<PlatformItem>("support_ticket_meta");
     const [isCreateOpen, setIsCreateOpen] = useState(false);
     const [subject, setSubject] = useState("");
     const [category, setCategory] = useState("MCOM Mall Product Sync");
     const [priority, setPriority] = useState("Normal");
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
-    const [tickets, setTickets] = useState([
-        {
-            id: "SUP-409",
-            subject: "Request Custom VIP Price Cap for Q3 Enterprise Summit",
-            category: "Admin Ticket Templates",
-            priority: "High Priority",
-            status: "In Progress",
-            updated: "35 mins ago",
-        },
-        {
-            id: "SUP-388",
-            subject: "MCOM Mall Auto-Import Image Resolution Check",
-            category: "MCOM Mall Product Sync",
-            priority: "Normal",
-            status: "Resolved",
-            updated: "2 days ago",
-        },
-        {
-            id: "SUP-352",
-            subject: "CHS Verified KYB Badge Refresh on Booth Banner",
-            category: "CHS Branding Sync",
-            priority: "Normal",
-            status: "Resolved",
-            updated: "1 week ago",
-        },
-    ]);
+    const meta = metaResource.data ?? [];
+    const tickets = (chatsResource.data ?? []).map((chat) => {
+        const details = meta.find((item) => recordText(item, ["sessionId"], "") === chat.id);
+        const rawDate = chat.updatedAt || chat.createdAt;
+        return {
+            id: chat.id,
+            subject: chat.subject || recordText(details ?? {}, ["subject"], "Support session"),
+            category: recordText(details ?? {}, ["category"], "General"),
+            priority: recordText(details ?? {}, ["priority"], "Normal"),
+            status: chat.status === "OPEN" ? "Open" : "Closed",
+            updated: rawDate
+                ? new Date(rawDate).toLocaleString("en-GB", {
+                      day: "numeric",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                  })
+                : "Unknown",
+        };
+    });
 
-    const handleCreateTicket = (e: React.FormEvent) => {
+    const handleCreateTicket = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!subject.trim()) return;
-        setTickets([
-            {
-                id: `SUP-${410 + tickets.length}`,
+
+        setIsSaving(true);
+        setActionError(null);
+        try {
+            const session = await api.post<SupportSession>("/dashboard/business/support/chat", {
+                subject: `[${category}] ${subject.trim()} (${priority})`,
+            });
+            await metaResource.create({
+                sessionId: session.id,
                 subject: subject.trim(),
                 category,
                 priority,
-                status: "Open",
-                updated: "Just now",
-            },
-            ...tickets,
-        ]);
-        setSubject("");
-        setIsCreateOpen(false);
-    };
-
-    const getStatusColor = (status: string) => {
-        if (status === "Resolved") return "text-emerald-600";
-        if (status === "In Progress") return "text-orange-600";
-        return "text-blue-600";
+            });
+            await chatsResource.reload();
+            setSubject("");
+            setIsCreateOpen(false);
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : "Unable to create support ticket");
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     return (
         <div className="space-y-5 pb-12">
-            {/* Compact Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200/80">
                 <div>
                     <Link
@@ -83,52 +94,54 @@ export default function BusinessSupportTicketsPage() {
 
                 <button
                     onClick={() => setIsCreateOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-orange-600 text-white rounded-lg text-[11px] font-bold uppercase tracking-wider hover:bg-orange-700 transition-all self-start sm:self-auto"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-orange-600 text-white rounded-lg text-[11px] font-bold uppercase tracking-wider hover:bg-orange-700 transition-all self-start sm:self-auto whitespace-nowrap shrink-0"
                 >
-                    <Plus className="w-3.5 h-3.5" /> New Support Ticket
+                    <Plus className="w-3.5 h-3.5" /> New Ticket
                 </button>
             </div>
 
-            {/* Clean 3-Line Support Tickets List */}
+            {(chatsResource.error || metaResource.error || actionError) && (
+                <div className="bg-white rounded-xl border border-red-100 px-4 py-3 text-xs font-medium text-red-600">
+                    {actionError || chatsResource.error || metaResource.error}
+                </div>
+            )}
+
             <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm divide-y divide-slate-100">
-                {tickets.map((t) => (
-                    <div
-                        key={t.id}
-                        className="p-3.5 sm:p-4 hover:bg-slate-50/70 transition-colors space-y-1"
-                    >
-                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
-                            <div className="flex items-center gap-1.5 truncate">
-                                <span className="text-slate-900 font-extrabold">{t.id}</span>
-                                <span className="text-slate-300">•</span>
-                                <span className="text-orange-600">{t.category}</span>
-                                <span className="text-slate-300">•</span>
-                                <span className="text-slate-400">{t.updated}</span>
+                <ResourceState
+                    loading={chatsResource.loading}
+                    error={chatsResource.error}
+                    empty={tickets.length === 0}
+                    emptyText="No support tickets recorded"
+                >
+                    {tickets.map((ticket) => (
+                        <div key={ticket.id} className="p-3.5 sm:p-4 hover:bg-slate-50/70 transition-colors space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
+                                <div className="flex items-center gap-1.5 truncate">
+                                    <span className="text-slate-900 font-extrabold">{ticket.id}</span>
+                                    <span className="text-slate-300">•</span>
+                                    <span className="text-orange-600">{ticket.category}</span>
+                                    <span className="text-slate-300">•</span>
+                                    <span className="text-slate-400">{ticket.updated}</span>
+                                </div>
+                                <span className={ticket.status === "Closed" ? "text-emerald-600" : "text-blue-600"}>
+                                    {ticket.status}
+                                </span>
                             </div>
-                            <span className={`shrink-0 ${getStatusColor(t.status)}`}>{t.status}</span>
+                            <p className="text-xs sm:text-sm font-bold text-slate-900">{ticket.subject}</p>
+                            <div className="flex items-center justify-between text-[11px] text-slate-500">
+                                <span>Priority: <strong className="text-slate-700">{ticket.priority}</strong></span>
+                                <span className="text-emerald-600 font-semibold">Support desk</span>
+                            </div>
                         </div>
-
-                        <p className="text-xs sm:text-sm font-bold text-slate-900">{t.subject}</p>
-
-                        <div className="flex items-center justify-between text-[11px] text-slate-500">
-                            <span>Priority: <strong className="text-slate-700">{t.priority}</strong></span>
-                            <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold">
-                                <CheckCircle2 className="w-3 h-3" /> Assigned to Exhibitor Desk
-                            </span>
-                        </div>
-                    </div>
-                ))}
+                    ))}
+                </ResourceState>
             </div>
 
-            <Modal
-                isOpen={isCreateOpen}
-                onClose={() => setIsCreateOpen(false)}
-                title="Open Exhibitor Support Ticket"
-            >
+            <Modal isOpen={isCreateOpen} onClose={() => setIsCreateOpen(false)} title="Open Support Ticket">
                 <form onSubmit={handleCreateTicket} className="space-y-4">
+                    {actionError && <p className="text-xs font-bold text-red-600">{actionError}</p>}
                     <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
-                            Subject
-                        </label>
+                        <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Subject</label>
                         <input
                             type="text"
                             required
@@ -141,9 +154,7 @@ export default function BusinessSupportTicketsPage() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
-                            <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
-                                Topic
-                            </label>
+                            <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Topic</label>
                             <select
                                 value={category}
                                 onChange={(e) => setCategory(e.target.value)}
@@ -152,14 +163,11 @@ export default function BusinessSupportTicketsPage() {
                                 <option>MCOM Mall Product Sync</option>
                                 <option>CHS Branding Sync</option>
                                 <option>Admin Ticket Templates</option>
-                                <option>Payouts & Settlement</option>
+                                <option>Payouts &amp; Settlement</option>
                             </select>
                         </div>
-
                         <div className="space-y-1">
-                            <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
-                                Priority
-                            </label>
+                            <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Priority</label>
                             <select
                                 value={priority}
                                 onChange={(e) => setPriority(e.target.value)}
@@ -173,18 +181,15 @@ export default function BusinessSupportTicketsPage() {
                     </div>
 
                     <div className="flex justify-end gap-2 pt-2">
-                        <button
-                            type="button"
-                            onClick={() => setIsCreateOpen(false)}
-                            className="px-3.5 py-2 border border-slate-200 rounded-lg text-xs font-bold text-slate-600"
-                        >
+                        <button type="button" onClick={() => setIsCreateOpen(false)} className="px-3.5 py-2 border border-slate-200 rounded-lg text-xs font-bold text-slate-600">
                             Cancel
                         </button>
                         <button
                             type="submit"
-                            className="px-4 py-2 bg-orange-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-orange-700"
+                            disabled={isSaving}
+                            className="px-4 py-2 bg-orange-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-orange-700 disabled:opacity-60 whitespace-nowrap shrink-0"
                         >
-                            Submit Ticket
+                            {isSaving ? "Submitting..." : "Submit"}
                         </button>
                     </div>
                 </form>
