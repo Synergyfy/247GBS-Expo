@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useMemo, useState, useRef, useEffect } from "react";
 import {
   Bold,
   Italic,
@@ -19,12 +19,30 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { DEFAULT_EVENT_CATEGORIES, getStoredCategories } from "@/data/categories";
+import { useRouter } from "next/navigation";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+const textValue = (value: unknown, fallback = "") =>
+  typeof value === "string" ? value : typeof value === "number" ? String(value) : fallback;
 
 export default function CreateNewsPage() {
+  const router = useRouter();
+  const newsResource = usePlatformResource<PlatformItem>("news");
+  const typesResource = usePlatformResource<PlatformItem>("event_type");
+  const availableCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          (typesResource.data ?? [])
+            .map((item) => textValue(item.name ?? item.label))
+            .filter(Boolean)
+        )
+      ),
+    [typesResource.data]
+  );
   const [title, setTitle] = useState("");
-  const [category, setCategory] = useState("Technology");
-  const [availableCategories, setAvailableCategories] = useState<string[]>(DEFAULT_EVENT_CATEGORIES);
+  const [category, setCategory] = useState("");
   const [excerpt, setExcerpt] = useState("");
   const [thumbnail, setThumbnail] = useState<string | null>(null);
   const [isPreview, setIsPreview] = useState(false);
@@ -41,36 +59,41 @@ export default function CreateNewsPage() {
     setTimeout(() => setToastMsg(null), 3500);
   };
 
-  const handlePublishStory = () => {
+  const handlePublishStory = async () => {
     if (!title.trim()) {
       showToast("Please enter a story title before publishing.");
       return;
     }
+    if (!category) {
+      showToast("Add an event type before publishing.");
+      return;
+    }
     setIsPublishing(true);
-    setTimeout(() => {
-      setIsPublishing(false);
+    try {
+      await newsResource.create({
+        title: title.trim(),
+        category,
+        excerpt: excerpt.trim(),
+        content: editorRef.current?.innerHTML || "",
+        image: thumbnail || "/main_stage_banner.png",
+        trending: isTrending,
+        featured: isFeatured,
+        date: new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+        status: "PUBLISHED",
+      });
       showToast(`"${title.trim()}" published to Platform Pulse!`);
-    }, 500);
+      router.push("/dashboard/admin/news");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Unable to publish story");
+      setIsPublishing(false);
+    }
   };
 
   useEffect(() => {
-    const loaded = getStoredCategories();
-    setAvailableCategories(loaded);
-    if (loaded.length > 0 && !loaded.includes(category)) {
-      setCategory(loaded[0]);
+    if (availableCategories.length > 0 && !availableCategories.includes(category)) {
+      setCategory(availableCategories[0]);
     }
-
-    const handleSync = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail)) {
-        setAvailableCategories(e.detail);
-        if (!e.detail.includes(category) && e.detail.length > 0) {
-          setCategory(e.detail[0]);
-        }
-      }
-    };
-    window.addEventListener("event_categories_changed", handleSync);
-    return () => window.removeEventListener("event_categories_changed", handleSync);
-  }, [category]);
+  }, [availableCategories, category]);
 
   const execCommand = (command: string, value: string = "") => {
     document.execCommand(command, false, value);
@@ -362,15 +385,15 @@ export default function CreateNewsPage() {
               </h4>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-slate-400">Word Count</span>
-                <span className="font-bold">156 words</span>
+                <span className="font-bold">—</span>
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-slate-400">Reading Time</span>
-                <span className="font-bold">~1 min</span>
+                <span className="font-bold">—</span>
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-slate-400">SEO Readiness</span>
-                <span className="text-emerald-400 font-black">94/100</span>
+                <span className="text-slate-500 font-black">No score</span>
               </div>
             </div>
           </div>
@@ -397,6 +420,12 @@ export default function CreateNewsPage() {
           </div>
         )}
       </div>
+
+      {typesResource.error && (
+        <div className="rounded-xl border border-red-100 bg-white px-4 py-2.5 text-[11px] font-bold text-red-600">
+          {typesResource.error}
+        </div>
+      )}
 
       {toastMsg && (
         <div className="fixed top-6 right-4 sm:right-8 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold">

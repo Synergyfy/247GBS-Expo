@@ -3,6 +3,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
+import { McmoModule } from './mcom/mcom.module';
 import { BoothModule } from './dashboard/business/booth/booth.module';
 import { ProductModule } from './dashboard/business/product/product.module';
 import { WalletModule } from './wallet/wallet.module';
@@ -25,11 +26,41 @@ import { RevenueModule } from './dashboard/business/revenue/revenue.module';
 import { MessagesModule } from './dashboard/business/messages/messages.module';
 import { SupportModule } from './dashboard/business/support/support.module';
 import { SettingsModule } from './dashboard/business/settings/settings.module';
+import { PlatformModule } from './platform/platform.module';
+import { OrdersModule } from './orders/orders.module';
+import { RolesGuard } from './auth/roles.guard';
 
 @Module({
-  imports: [PrismaModule, AuthModule, BoothModule, ProductModule, WalletModule, NetworkModule, BookingModule, EventModule, DashboardEventModule, TicketsModule, SalesModule, RewardsModule, MarketplaceModule, FulfilmentModule, RedemptionModule, AnalyticsModule, POSModule, OperationsModule, AdminModule, RevenueModule, MessagesModule, SupportModule, SettingsModule],
+  imports: [
+    PrismaModule,
+    AuthModule,
+    McmoModule,
+    BoothModule,
+    ProductModule,
+    WalletModule,
+    NetworkModule,
+    BookingModule,
+    EventModule,
+    DashboardEventModule,
+    TicketsModule,
+    SalesModule,
+    RewardsModule,
+    MarketplaceModule,
+    FulfilmentModule,
+    RedemptionModule,
+    AnalyticsModule,
+    POSModule,
+    OperationsModule,
+    AdminModule,
+    RevenueModule,
+    MessagesModule,
+    SupportModule,
+    SettingsModule,
+    PlatformModule,
+    OrdersModule,
+  ],
   controllers: [AppController],
 
-  providers: [AppService],
+  providers: [AppService, RolesGuard],
 })
-export class AppModule { }
+export class AppModule {}

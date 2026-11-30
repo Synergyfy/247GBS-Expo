@@ -21,12 +21,10 @@ export async function POST(req: NextRequest) {
 
     const stripe = getStripe();
     if (!stripe) {
-      const mockSessionId = `cs_test_mock_${Date.now()}`;
-      return NextResponse.json({
-        url: `${origin}/tickets?step=4&session_id=${mockSessionId}&gateway=stripe&status=success`,
-        sessionId: mockSessionId,
-        sandbox: true,
-      });
+      return NextResponse.json(
+        { error: "Stripe checkout is unavailable." },
+        { status: 503 }
+      );
     }
 
     const session = await stripe.checkout.sessions.create({

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,29 +11,52 @@ import {
   Gavel,
   ArrowRight
 } from "lucide-react";
-import {
-  INITIAL_DISPUTES,
-  STAGES,
-  Dispute,
-  getStoredDisputes,
-  DISPUTES_EVENT
-} from "./data";
+import { STAGES, type Dispute } from "./data";
+import type { PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+
+function textValue(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function mapDispute(item: PlatformItem): Dispute {
+  const rawStage = textValue(item, ["stage", "status"], "OPEN").toUpperCase();
+  const stage: Dispute["status"] =
+    rawStage === "REVIEW" || rawStage === "MEDIATE" || rawStage === "DECIDE" ? rawStage : "OPEN";
+  const rawPriority = textValue(item, ["priority"], "MEDIUM").toUpperCase();
+  const priority: Dispute["priority"] =
+    rawPriority === "CRITICAL" || rawPriority === "HIGH" ? rawPriority : "MEDIUM";
+
+  return {
+    id: item.id,
+    subject: textValue(item, ["subject", "title"], "Untitled dispute"),
+    complainant: textValue(item, ["complainant", "customer"], "Complainant"),
+    complainantEmail: textValue(item, ["complainantEmail"], ""),
+    respondent: textValue(item, ["respondent", "business"], "Respondent"),
+    respondentEmail: textValue(item, ["respondentEmail"], ""),
+    status: stage,
+    priority,
+    date: item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "—",
+    amount: textValue(item, ["amount", "claimAmount"], "N/A"),
+    details: textValue(item, ["details", "description"], "No case details provided."),
+    evidence: textValue(item, ["evidence"], "No evidence uploaded."),
+    category: textValue(item, ["category"], ""),
+    sla: textValue(item, ["sla"], ""),
+    ruling: textValue(item, ["ruling"], ""),
+    bookingRef: textValue(item, ["bookingRef"], "")
+  };
+}
 
 export default function DisputesPage() {
   const router = useRouter();
-  const [disputes, setDisputes] = useState<Dispute[]>(INITIAL_DISPUTES);
+  const disputesResource = useApiResource<PlatformItem[]>("/admin/disputes");
   const [mobileStage, setMobileStage] = useState<string>("ALL");
-
-  useEffect(() => {
-    setDisputes(getStoredDisputes());
-    const sync = () => setDisputes(getStoredDisputes());
-    window.addEventListener(DISPUTES_EVENT, sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(DISPUTES_EVENT, sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
+  const disputes = (disputesResource.data ?? []).map(mapDispute);
 
   const mobileFiltered =
     mobileStage === "ALL"
@@ -58,6 +81,9 @@ export default function DisputesPage() {
           <p className="text-[11px] sm:text-xs text-slate-500 font-medium truncate">
             Arbitration workflow for customer and business disputes.
           </p>
+          {disputesResource.error && (
+            <p className="text-[11px] font-medium text-red-600 mt-1 truncate">{disputesResource.error}</p>
+          )}
         </div>
         <button
           type="button"

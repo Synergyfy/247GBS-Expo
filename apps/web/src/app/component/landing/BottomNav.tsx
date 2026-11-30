@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { 
@@ -21,16 +21,17 @@ import {
   User
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { getStoredUser } from "@/lib/auth";
+import { getStoredUser, type ExpoUser } from "@/lib/auth";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 
 export default function BottomNav() {
   const pathname = usePathname();
   const [isEventsOpen, setIsEventsOpen] = useState(false);
-  const [currentUser, setCurrentUser] = useState<any>(null);
-
-  useEffect(() => {
-    setCurrentUser(getStoredUser());
-  }, [pathname]);
+  const [currentUser] = useState<ExpoUser | null>(() =>
+    typeof window !== "undefined" ? getStoredUser() : null
+  );
+  const { data: eventTypeRecords } = usePlatformResource<PlatformItem>("event_type", { isPublic: true });
 
   // Do not render bottom nav inside dashboard routes
   if (pathname?.startsWith("/dashboard")) {
@@ -41,6 +42,29 @@ export default function BottomNav() {
   const isExhibit = pathname === "/partnership" || pathname === "/exhibit";
   const isGalleries = pathname === "/galleries";
   const isEvents = pathname?.startsWith("/events") || isEventsOpen;
+
+  const eventTypes = (eventTypeRecords || [])
+    .map(record => {
+      const value = record.name ?? record.title ?? record.key;
+      return typeof value === "string" && value.trim() ? value : "";
+    })
+    .filter(Boolean)
+    .slice(0, 6)
+    .map((name, index) => {
+      const icons = [Globe, Lightbulb, Store];
+      const styles = [
+        { iconBg: "bg-orange-600", card: "bg-orange-50/60 border-orange-100 hover:bg-orange-50", text: "text-orange-600" },
+        { iconBg: "bg-blue-600", card: "bg-blue-50/60 border-blue-100 hover:bg-blue-50", text: "text-blue-600" },
+        { iconBg: "bg-slate-900", card: "bg-slate-50 border-slate-200/80 hover:bg-slate-100", text: "text-slate-700" },
+      ];
+      return {
+        name,
+        description: `${name} sessions published across the 247GBS digital expo`,
+        href: `/events/${encodeURIComponent(name)}`,
+        icon: icons[index % icons.length],
+        style: styles[index % styles.length],
+      };
+    });
 
   return (
     <>
@@ -179,81 +203,37 @@ export default function BottomNav() {
                 </button>
               </div>
 
-              {/* Event Categories Section */}
               <div className="mb-5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 px-1">
-                  Event Formats
+                  Event Types
                 </p>
-                <div className="flex flex-col gap-2">
-                  {/* Category 1: National */}
-                  <Link
-                    href="/events/national"
-                    onClick={() => setIsEventsOpen(false)}
-                    className="flex items-center justify-between p-3 rounded-2xl bg-orange-50/60 border border-orange-100 hover:bg-orange-50 transition-all active:scale-[0.98]"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-orange-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                        <Globe className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-900 text-sm">National Digital Expo</span>
-                          <span className="px-1.5 py-0.2 bg-orange-600 text-white text-[9px] font-extrabold rounded-full">
-                            FLAGSHIP
-                          </span>
+                {eventTypes.length === 0 ? (
+                  <p className="px-1 text-xs font-bold text-slate-500">No event types available yet.</p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {eventTypes.map((event) => (
+                      <Link
+                        key={event.name}
+                        href={event.href}
+                        onClick={() => setIsEventsOpen(false)}
+                        className={`flex items-center justify-between p-3 rounded-2xl border transition-all active:scale-[0.98] ${event.style.card}`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm ${event.style.iconBg}`}>
+                            <event.icon className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-slate-900 text-sm truncate">{event.name}</span>
+                            </div>
+                            <p className="text-xs text-slate-500 truncate">{event.description}</p>
+                          </div>
                         </div>
-                        <p className="text-xs text-slate-500">Platform-wide UK digital seasonal showcase</p>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-orange-600 shrink-0 ml-2" />
-                  </Link>
-
-                  {/* Category 2: Platform-led */}
-                  <Link
-                    href="/events/platform-led"
-                    onClick={() => setIsEventsOpen(false)}
-                    className="flex items-center justify-between p-3 rounded-2xl bg-blue-50/60 border border-blue-100 hover:bg-blue-50 transition-all active:scale-[0.98]"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                        <Lightbulb className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-900 text-sm">Workshops & Demos</span>
-                          <span className="px-1.5 py-0.2 bg-blue-600 text-white text-[9px] font-extrabold rounded-full">
-                            TRAINING
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500">Educational sessions & live tech masterclasses</p>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-blue-600 shrink-0 ml-2" />
-                  </Link>
-
-                  {/* Category 3: Business-led */}
-                  <Link
-                    href="/events/business-led"
-                    onClick={() => setIsEventsOpen(false)}
-                    className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200/80 hover:bg-slate-100 transition-all active:scale-[0.98]"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0 shadow-sm">
-                        <Store className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-900 text-sm">Exhibitor Events</span>
-                          <span className="px-1.5 py-0.2 bg-slate-700 text-white text-[9px] font-extrabold rounded-full">
-                            MERCHANT
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500">Brand showcases, product drops & live selling</p>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-700 shrink-0 ml-2" />
-                  </Link>
-                </div>
+                        <ChevronRight className={`w-4 h-4 shrink-0 ml-2 ${event.style.text}`} />
+                      </Link>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Quick Actions (Get Tickets, News Pulse, Sign In) - No duplication of Exhibit */}

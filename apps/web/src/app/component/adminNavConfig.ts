@@ -1,25 +1,3 @@
-import React from "react";
-import {
-  LayoutDashboard,
-  ClipboardList,
-  Calendar,
-  Building2,
-  Users,
-  MessageSquare,
-  Gavel,
-  ShieldCheck,
-  AlertTriangle,
-  History,
-  Activity,
-  Newspaper,
-  Radio,
-  Banknote,
-  CreditCard,
-  BarChart3,
-  Settings,
-  Headphones
-} from "lucide-react";
-
 export interface NavItem {
   label: string;
   href: string;
@@ -42,11 +20,11 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     iconName: "LayoutDashboard",
     items: [
       { label: "Command Overview", href: "/dashboard/admin", iconName: "LayoutDashboard", exact: true },
-      { label: "Event Approvals", href: "/dashboard/admin/approvals", iconName: "ClipboardList", badge: 12 },
+      { label: "Event Approvals", href: "/dashboard/admin/approvals", iconName: "ClipboardList" },
       { label: "Events Directory", href: "/dashboard/admin/events", iconName: "Calendar" },
       { label: "Registered Businesses", href: "/dashboard/admin/businesses", iconName: "Building2" },
       { label: "Attendees & Visitors", href: "/dashboard/admin/visitors", iconName: "Users" },
-      { label: "Dispute Center", href: "/dashboard/admin/disputes", iconName: "MessageSquare", badge: 3 },
+      { label: "Dispute Center", href: "/dashboard/admin/disputes", iconName: "MessageSquare" },
       { label: "Platform Governance", href: "/dashboard/admin/governance", iconName: "Gavel" }
     ]
   },
@@ -75,7 +53,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
 
 export const MOBILE_PRIMARY_TABS = [
   { label: "Overview", href: "/dashboard/admin", iconName: "LayoutDashboard", exact: true },
-  { label: "Approvals", href: "/dashboard/admin/approvals", iconName: "ClipboardList", badge: 12 },
+  { label: "Approvals", href: "/dashboard/admin/approvals", iconName: "ClipboardList" },
   { label: "Events", href: "/dashboard/admin/events", iconName: "Calendar" },
   { label: "Revenue", href: "/dashboard/admin/revenue", iconName: "Banknote" }
 ];

@@ -9,93 +9,103 @@ import {
     Ticket,
     TrendingUp,
     ArrowUpRight,
-    CheckCircle2,
-    Clock,
     Settings,
     QrCode,
     ChevronDown,
     Building2,
     UserPlus,
-    X,
 } from "lucide-react";
 import Modal from "@/app/component/Modal";
+import type { PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+import { recordText } from "../_components/resource-state";
+
+interface BusinessEventItem {
+    id: string;
+    title: string;
+    type: string;
+    date: string;
+    status: string;
+    pipelineStep?: number;
+    ticketsSold?: number;
+    capacity?: number;
+    revenue?: string;
+    location?: string;
+}
+
+interface BusinessEventsResponse {
+    events: BusinessEventItem[];
+    stats?: {
+        totalTicketsSold?: number;
+        totalUniqueAttendees?: number;
+        totalRevenue?: string;
+    };
+}
+
+interface EventWithPartners extends BusinessEventItem {
+    category: string;
+    approvalStage: string;
+    registrations: number;
+    priceRange: string;
+    partners: { name: string; role: string; status: string }[];
+}
+
+const PIPELINE_STAGES = ["Draft", "Submitted", "Review", "Approved", "Published", "Completed"];
 
 export default function BusinessEventsPage() {
+    const eventsResource = useApiResource<BusinessEventsResponse>("/dashboard/business/events");
+    const invitesResource = usePlatformResource<PlatformItem>("event_partner_invite");
+    const partnersResource = usePlatformResource<PlatformItem>("business_partner");
     const [activeFilter, setActiveFilter] = useState("all");
     const [showPipelineInfo, setShowPipelineInfo] = useState(false);
-    const [inviteModalEvent, setInviteModalEvent] = useState<any | null>(null);
-    const [partnerOrg, setPartnerOrg] = useState("Apex Logistics UK");
-    const [partnerRole, setPartnerRole] = useState("Co-Host & Logistics Sponsor");
-    const [inviteSentToast, setInviteSentToast] = useState("");
+    const [inviteModalEvent, setInviteModalEvent] = useState<EventWithPartners | null>(null);
+    const [partnerOrg, setPartnerOrg] = useState("");
+    const [partnerRole, setPartnerRole] = useState("");
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
-    const [events, setEvents] = useState([
-        {
-            id: "evt-1",
-            title: "Global Tech & AI Innovation Expo 2026",
-            category: "Technology",
-            type: "Season Expo",
-            date: "15–20 Mar 2026",
-            status: "Published",
-            approvalStage: "Approved & Live",
-            registrations: 412,
-            capacity: 500,
-            revenue: "£8,450",
-            priceRange: "£0 – £120 (Admin Cap Compliant)",
-            partners: [
-                { name: "Apex Logistics UK", role: "Co-Host & Logistics Sponsor", status: "Accepted" },
-                { name: "Skyline Media Group", role: "Keynote Media Partner", status: "Accepted" },
-            ]
-        },
-        {
-            id: "evt-2",
-            title: "Enterprise Cloud & FinTech Showcase",
-            category: "FinTech",
-            type: "Live Booth Session",
-            date: "12 Apr 2026",
-            status: "Pending Approval",
-            approvalStage: "Admin Moderation Queue",
-            registrations: 0,
-            capacity: 300,
-            revenue: "£0",
-            priceRange: "£25 – £95 (Admin Cap Compliant)",
-            partners: [
-                { name: "EcoTech Clean Solutions", role: "Live Demo Contributor", status: "Pending Acceptance" }
-            ]
-        },
-        {
-            id: "evt-3",
-            title: "Summer Retail & MCOM Commerce Summit",
-            category: "E-Commerce",
-            type: "Product Launch",
-            date: "10–15 Jun 2026",
-            status: "Draft",
-            approvalStage: "Ticket Template Setup",
-            registrations: 0,
-            capacity: 1000,
-            revenue: "£0",
-            priceRange: "£0 – £50 (General Pass Template)",
-            partners: []
-        },
-    ]);
+    const invites = invitesResource.data ?? [];
+    const events: EventWithPartners[] = (eventsResource.data?.events ?? []).map((event) => ({
+        ...event,
+        category: recordText(event, ["type"], "Expo"),
+        approvalStage: PIPELINE_STAGES[Math.max(0, (event.pipelineStep ?? 1) - 1)] || "Draft",
+        registrations: event.ticketsSold ?? 0,
+        priceRange: recordText(event, ["priceRange"], "—"),
+        partners: invites
+            .filter((item) => recordText(item, ["eventId"], "") === event.id)
+            .map((item) => ({
+                name: recordText(item, ["name"], "Partner"),
+                role: recordText(item, ["role"], "Co-Host"),
+                status: recordText(item, ["status"], "Pending Acceptance"),
+            })),
+    }));
 
-    const handleSendPartnerInvite = (e: React.FormEvent) => {
+    const handleSendPartnerInvite = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!inviteModalEvent) return;
-        setEvents(events.map(evt => {
-            if (evt.id === inviteModalEvent.id) {
-                return {
-                    ...evt,
-                    partners: [
-                        ...evt.partners,
-                        { name: partnerOrg, role: partnerRole, status: "Pending Acceptance" }
-                    ]
-                };
-            }
-            return evt;
-        }));
-        setInviteSentToast(`Invitation sent to ${partnerOrg} for ${inviteModalEvent.title}`);
-        setInviteModalEvent(null);
-        setTimeout(() => setInviteSentToast(""), 3500);
+        if (!inviteModalEvent || !partnerOrg || !partnerRole) return;
+
+        setIsSaving(true);
+        setActionError(null);
+        try {
+            await invitesResource.create({
+                eventId: inviteModalEvent.id,
+                partnerId: partnerOrg,
+                name: recordText(
+                    partnersResource.data?.find((item) => item.id === partnerOrg) ?? {},
+                    ["name"],
+                    partnerOrg,
+                ),
+                role: partnerRole,
+                status: "Pending Acceptance",
+            });
+            setInviteModalEvent(null);
+            setPartnerOrg("");
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : "Unable to send invitation");
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     const filteredEvents = events.filter((e) => {
@@ -142,10 +152,10 @@ export default function BusinessEventsPage() {
             <div>
                 <div className="flex lg:grid lg:grid-cols-4 gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
                     {[
-                        { label: "Hosted Events", value: "3", sub: "1 Live • 1 Pending • 1 Draft", icon: Calendar, color: "text-orange-600" },
-                        { label: "Total Registrations", value: "412", sub: "82.4% capacity filled", icon: Users, color: "text-blue-600" },
-                        { label: "Ticket Revenue", value: "£8,450", sub: "Within Admin price caps", icon: TrendingUp, color: "text-emerald-600" },
-                        { label: "Reward Passes", value: "65", sub: "Allocated via MCOM Rewards", icon: Ticket, color: "text-purple-600" },
+                        { label: "Hosted Events", value: String(events.length), sub: `${events.filter((e) => e.status === "Published").length} published`, icon: Calendar, color: "text-orange-600" },
+                        { label: "Total Registrations", value: String(eventsResource.data?.stats?.totalTicketsSold ?? 0), sub: `${eventsResource.data?.stats?.totalUniqueAttendees ?? 0} unique attendees`, icon: Users, color: "text-blue-600" },
+                        { label: "Ticket Revenue", value: eventsResource.data?.stats?.totalRevenue ?? "£0", sub: "From ticket sales", icon: TrendingUp, color: "text-emerald-600" },
+                        { label: "Reward Passes", value: String(events.reduce((sum, event) => sum + event.registrations, 0)), sub: "Issued across events", icon: Ticket, color: "text-purple-600" },
                     ].map((stat, i) => (
                         <div
                             key={i}
@@ -175,10 +185,10 @@ export default function BusinessEventsPage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-1 sm:pb-0">
                     {[
-                        { id: "all", label: "All Events (3)" },
-                        { id: "published", label: "Published (1)" },
-                        { id: "pending", label: "Pending Review (1)" },
-                        { id: "draft", label: "Drafts (1)" },
+                        { id: "all", label: `All Events (${events.length})` },
+                        { id: "published", label: `Published (${events.filter((e) => e.status === "Published").length})` },
+                        { id: "pending", label: `Pending Review (${events.filter((e) => e.status === "Pending Approval").length})` },
+                        { id: "draft", label: `Drafts (${events.filter((e) => e.status === "Draft").length})` },
                     ].map((tab) => (
                         <button
                             key={tab.id}
@@ -211,8 +221,27 @@ export default function BusinessEventsPage() {
                 </div>
             </div>
 
+            {actionError && (
+                <div className="bg-white rounded-xl border border-red-100 px-4 py-3 text-xs font-medium text-red-600">
+                    {actionError}
+                </div>
+            )}
+            {(eventsResource.error || invitesResource.error) && (
+                <div className="bg-white rounded-xl border border-red-100 px-4 py-3 text-xs font-medium text-red-600">
+                    {eventsResource.error || invitesResource.error}
+                </div>
+            )}
+
             {/* Clean 3-Line Event Cards */}
             <div className="space-y-3">
+                {eventsResource.loading && events.length === 0 && (
+                    <div className="bg-white p-8 text-center text-xs text-slate-500 rounded-xl border border-slate-200/80 shadow-sm">Loading...</div>
+                )}
+                {!eventsResource.loading && filteredEvents.length === 0 && (
+                    <div className="bg-white p-8 text-center text-xs text-slate-500 rounded-xl border border-slate-200/80 shadow-sm">
+                        No events recorded
+                    </div>
+                )}
                 {filteredEvents.map((event) => (
                     <div
                         key={event.id}
@@ -353,15 +382,17 @@ export default function BusinessEventsPage() {
                             Select Business
                         </label>
                         <select
+                            required
                             value={partnerOrg}
                             onChange={(e) => setPartnerOrg(e.target.value)}
                             className="w-full bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-medium outline-none focus:border-orange-500"
                         >
-                            <option value="Apex Logistics UK">Apex Logistics UK (Supply Chain & Fulfillment)</option>
-                            <option value="Beauty Bar UK">Beauty Bar UK (Retail & Cosmetics)</option>
-                            <option value="EcoTech Clean Solutions">EcoTech Clean Solutions (CleanTech)</option>
-                            <option value="Skyline Media Group">Skyline Media Group (Digital PR)</option>
-                            <option value="HealthHub Innovations">HealthHub Innovations (MedTech)</option>
+                            <option value="">{partnersResource.loading ? "Loading businesses..." : "No businesses available"}</option>
+                            {(partnersResource.data ?? []).map((partner) => (
+                                <option key={partner.id} value={partner.id}>
+                                    {recordText(partner, ["name"], "Business")}
+                                </option>
+                            ))}
                         </select>
                     </div>
 
@@ -370,10 +401,12 @@ export default function BusinessEventsPage() {
                             Partner Role / Contribution
                         </label>
                         <select
+                            required
                             value={partnerRole}
                             onChange={(e) => setPartnerRole(e.target.value)}
                             className="w-full bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl text-xs font-medium outline-none focus:border-orange-500"
                         >
+                            <option value="">Select role</option>
                             <option value="Co-Host & Logistics Sponsor">Co-Host & Logistics Sponsor</option>
                             <option value="Guest Speaker / Presenter">Guest Speaker / Presenter</option>
                             <option value="Live Product Demonstration">Live Product Demonstration</option>
@@ -391,21 +424,15 @@ export default function BusinessEventsPage() {
                         </button>
                         <button
                             type="submit"
-                            className="flex-1 bg-orange-600 hover:bg-orange-700 text-white py-2 rounded-xl font-bold text-xs shadow-xs cursor-pointer"
+                            disabled={isSaving}
+                            className="flex-1 bg-orange-600 hover:bg-orange-700 text-white py-2 rounded-xl font-bold text-xs shadow-xs cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
                         >
-                            Send Invitation
+                            {isSaving ? "Sending..." : "Send"}
                         </button>
                     </div>
                 </form>
             </Modal>
 
-            {/* Toast Feedback */}
-            {inviteSentToast && (
-                <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-xl text-xs font-bold flex items-center gap-2 border border-slate-700 animate-in fade-in slide-in-from-bottom-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{inviteSentToast}</span>
-                </div>
-            )}
         </div>
     );
 }

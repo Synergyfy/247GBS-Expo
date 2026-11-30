@@ -1,13 +1,11 @@
 "use client";
 
 import { Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { User, Store, ShieldCheck, ArrowLeft, LogIn, Ticket } from "lucide-react";
-import { setStoredUser } from "@/lib/auth";
+import { ArrowLeft, LogIn, Ticket } from "lucide-react";
 
-const CHS_BASE_URL =
-  process.env.NEXT_PUBLIC_CHS_URL || "https://centralhubsolution.com";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
 export default function LoginPage() {
   return (
@@ -24,7 +22,6 @@ export default function LoginPage() {
 }
 
 function LoginSplitScreen() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const redirect = searchParams.get("redirect") || "";
   const isFromTickets = redirect.startsWith("/tickets");
@@ -108,69 +105,12 @@ function LoginSplitScreen() {
 
           {/* Primary CHS Sign-In Button (Matches 247GBS Affiliate Clean Style) */}
           <a
-            href={`${CHS_BASE_URL}/login`}
-            target="_blank"
-            rel="noopener noreferrer"
+            href={`${API_URL}/auth/sso/login?redirect=${encodeURIComponent(redirect)}`}
             className="w-full py-3.5 px-5 rounded-xl bg-white border border-slate-200 hover:border-orange-500 hover:bg-orange-50/40 text-slate-900 font-bold text-xs sm:text-sm shadow-2xs transition-all flex items-center justify-center gap-2.5"
           >
             <LogIn className="w-4 h-4 text-orange-600 shrink-0" />
-            <span>Sign in with Central Hub Solutions</span>
+            <span>Sign in with MCOM Central</span>
           </a>
-
-          {/* Subtle Instant Demo Access for Local Preview */}
-          <div className="mt-8 pt-6 border-t border-slate-100">
-            <p className="text-center text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-3">
-              Instant Demo Access
-            </p>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setStoredUser({
-                    name: "Jane Doe",
-                    email: "customer@247gbs.com",
-                    role: "customer"
-                  });
-                  if (redirect) router.push(redirect);
-                  else router.push("/dashboard/customer");
-                }}
-                className="flex flex-col items-center gap-1 p-2.5 bg-slate-50 rounded-xl hover:bg-orange-50 hover:text-orange-600 transition-all border border-slate-100 cursor-pointer"
-              >
-                <User className="w-4 h-4" />
-                <span className="text-[9px] font-bold uppercase tracking-wider">Customer</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStoredUser({
-                    name: "Acme Corp",
-                    email: "business@247gbs.com",
-                    role: "business"
-                  });
-                  router.push("/dashboard/business");
-                }}
-                className="flex flex-col items-center gap-1 p-2.5 bg-slate-50 rounded-xl hover:bg-orange-50 hover:text-orange-600 transition-all border border-slate-100 cursor-pointer"
-              >
-                <Store className="w-4 h-4" />
-                <span className="text-[9px] font-bold uppercase tracking-wider">Business</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStoredUser({
-                    name: "Central Admin",
-                    email: "admin@247gbs.com",
-                    role: "admin"
-                  });
-                  router.push("/dashboard/admin");
-                }}
-                className="flex flex-col items-center gap-1 p-2.5 bg-slate-50 rounded-xl hover:bg-orange-50 hover:text-orange-600 transition-all border border-slate-100 cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span className="text-[9px] font-bold uppercase tracking-wider">Admin</span>
-              </button>
-            </div>
-          </div>
 
           <p className="mt-8 text-center text-[10px] font-semibold tracking-widest uppercase text-slate-400">
             © 2026 247GBS Digital Expo Marketplace

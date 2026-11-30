@@ -21,18 +21,11 @@ export async function GET(req: NextRequest) {
     }
 
     const stripe = getStripe();
-    if (!stripe || sessionId.startsWith("cs_test_mock_")) {
-      return NextResponse.json({
-        verified: true,
-        paymentStatus: "paid",
-        sessionId,
-        amountTotal: 19,
-        currency: "GBP",
-        customerEmail: "attendee@247gbsexpo.com",
-        paymentIntentId: "pi_mock_verified",
-        status: "complete",
-        sandbox: true,
-      });
+    if (!stripe) {
+      return NextResponse.json(
+        { error: "Stripe verification is unavailable." },
+        { status: 503 }
+      );
     }
 
     const session = await stripe.checkout.sessions.retrieve(sessionId);

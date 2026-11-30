@@ -21,11 +21,113 @@ import {
   Ban,
   Check
 } from "lucide-react";
+import { useApiResource } from "@/lib/useApiResource";
 
-import { INITIAL_BUSINESSES, Business } from "./data";
+interface BusinessProduct {
+  name: string;
+  description: string;
+  price: string;
+  image: string;
+  buttonLabel: string;
+}
+
+interface Business {
+  id: string;
+  name: string;
+  owner: string;
+  email: string;
+  cac: string;
+  status: "Standard" | "Verified" | "Premium";
+  dateSynced: string;
+  revenue: string;
+  eventsHeld: number;
+  location: string;
+  suspended?: boolean;
+  tagline?: string;
+  description?: string;
+  boothNumber?: string;
+  banner?: string;
+  phone?: string;
+  website?: string;
+  products?: BusinessProduct[];
+}
+
+interface ApiBusinessUser {
+  id: string;
+  name?: string;
+  email?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  booth?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function readNumber(source: Record<string, unknown>, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function mapBusiness(record: ApiBusinessUser): Business {
+  const booth = record.booth && typeof record.booth === "object" ? record.booth : {};
+  const tier = readText(booth, ["tier", "plan"], "Standard");
+  const status: Business["status"] =
+    tier === "Premium" || tier === "Verified"
+      ? tier
+      : readText(booth, ["status"], "").toUpperCase() === "APPROVED"
+        ? "Verified"
+        : "Standard";
+  const rawProducts = Array.isArray(booth.products) ? booth.products : [];
+  const products = rawProducts
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+    .map((item) => ({
+      name: readText(item, ["name", "title"], "Product"),
+      description: readText(item, ["description", "details"], ""),
+      price: readText(item, ["price", "amount"], "—"),
+      image: readText(item, ["image", "imageUrl"], ""),
+      buttonLabel: readText(item, ["buttonLabel", "cta"], "View")
+    }));
+
+  return {
+    id: record.id,
+    name: readText(record, ["name", "businessName"], "Unnamed business"),
+    owner: readText(record, ["owner", "ownerName", "name"], "Business owner"),
+    email: readText(record, ["email"], ""),
+    cac: readText(booth, ["cac", "companyNumber", "registrationNumber"], "N/A"),
+    status,
+    dateSynced: record.updatedAt || record.createdAt || "—",
+    revenue: readText(booth, ["revenue", "gmv"], "£0"),
+    eventsHeld: readNumber(booth, ["eventsHeld", "events"], 0),
+    location: readText(booth, ["location", "city", "country"], "Digital Expo Hall"),
+    suspended: readText(booth, ["suspended", "status"], "").toUpperCase() === "SUSPENDED",
+    tagline: readText(booth, ["tagline"], ""),
+    description: readText(booth, ["description"], ""),
+    boothNumber: readText(booth, ["boothNumber", "booth"], ""),
+    banner: readText(booth, ["banner", "bannerImage", "logo"], ""),
+    phone: readText(booth, ["phone"], ""),
+    website: readText(booth, ["website"], ""),
+    products
+  };
+}
 
 export default function AdminBusinessesPage() {
-  const [businesses, setBusinesses] = useState<Business[]>(INITIAL_BUSINESSES);
+  const businessesResource = useApiResource<ApiBusinessUser[]>("/admin/businesses");
+  const [businesses, setBusinesses] = useState<Business[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [currentPage, setCurrentPage] = useState(1);
@@ -56,6 +158,12 @@ export default function AdminBusinessesPage() {
     }, 4000);
   };
 
+  useEffect(() => {
+    if (businessesResource.data) {
+      setBusinesses(businessesResource.data.map(mapBusiness));
+    }
+  }, [businessesResource.data]);
+
   // Close contextual menu when clicking outside
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -77,11 +185,15 @@ export default function AdminBusinessesPage() {
     return matchesSearch && matchesStatus;
   });
 
+  const revenueTotal = businesses.reduce((total, biz) => {
+    const parsed = Number(biz.revenue.replace(/[^0-9.-]/g, ""));
+    return total + (Number.isFinite(parsed) ? parsed : 0);
+  }, 0);
   const stats = [
-    { label: "Total Partners", val: "1,248", sub: "Active accounts", icon: <Building2 className="w-4 h-4 text-blue-600 shrink-0" /> },
-    { label: "Premium Tier", val: "142", sub: "Yearly PRO booths", icon: <Trophy className="w-4 h-4 text-orange-600 shrink-0" /> },
-    { label: "Verified Entities", val: "890", sub: "Active verified", icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> },
-    { label: "Partner GMV", val: "£14.2M", sub: "Gross trade volume", icon: <TrendingUp className="w-4 h-4 text-purple-600 shrink-0" /> }
+    { label: "Total Partners", val: businessesResource.loading ? "…" : businesses.length.toLocaleString(), sub: "Business accounts", icon: <Building2 className="w-4 h-4 text-blue-600 shrink-0" /> },
+    { label: "Premium Tier", val: businessesResource.loading ? "…" : businesses.filter((biz) => biz.status === "Premium").length.toLocaleString(), sub: "Premium booths", icon: <Trophy className="w-4 h-4 text-orange-600 shrink-0" /> },
+    { label: "Verified Entities", val: businessesResource.loading ? "…" : businesses.filter((biz) => biz.status === "Verified").length.toLocaleString(), sub: "Verified entities", icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> },
+    { label: "Partner GMV", val: businessesResource.loading ? "…" : `£${revenueTotal.toLocaleString()}`, sub: "Recorded trade volume", icon: <TrendingUp className="w-4 h-4 text-purple-600 shrink-0" /> }
   ];
 
   const handleSendEmail = (e: React.FormEvent) => {
@@ -161,6 +273,9 @@ export default function AdminBusinessesPage() {
         <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
           Monitor verified exhibitors, booth activity, and seasonal partner tiers.
         </p>
+        {businessesResource.error && (
+          <p className="text-[11px] font-medium text-red-600 mt-1">{businessesResource.error}</p>
+        )}
       </div>
 
       {/* Horizontal Scroll KPI Cards on Mobile */}
@@ -541,15 +656,18 @@ export default function AdminBusinessesPage() {
 
         {filteredBusinesses.length === 0 && (
           <div className="py-12 text-center px-4">
+            <Building2 className="w-7 h-7 text-slate-300 mx-auto mb-2" />
             <h3 className="text-sm font-black text-slate-900 uppercase">No businesses found</h3>
-            <p className="text-slate-400 text-xs mt-0.5">Try adjusting your search or filter.</p>
+            <p className="text-slate-400 text-xs mt-0.5">
+              Registered exhibitors will appear here once available.
+            </p>
           </div>
         )}
 
         {/* Footer Pagination */}
         <div className="px-4 sm:px-6 py-3.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between">
           <p className="text-xs font-bold text-slate-500">
-            Page {currentPage} of 1 • Showing {filteredBusinesses.length} of 1,248 partners
+            Page 1 of 1 • Showing {filteredBusinesses.length} of {filteredBusinesses.length} partners
           </p>
           <div className="flex gap-1.5">
             <button
@@ -562,8 +680,9 @@ export default function AdminBusinessesPage() {
             </button>
             <button
               type="button"
+              disabled
               onClick={() => setCurrentPage((p) => p + 1)}
-              className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-500 hover:bg-slate-50 cursor-pointer"
+              className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-500 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
             >
               <ChevronRight className="w-4 h-4" />
             </button>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,27 +11,23 @@ import {
     Check,
     CheckCircle2,
     AlertCircle,
-    Sparkles,
     Users,
     UserPlus,
     X,
     Building2,
-    Search,
     Globe,
     MapPin,
     Video,
-    Clock,
     Info,
     ChevronDown,
     ChevronUp
 } from "lucide-react";
 import Tooltip from "@/app/component/Tooltip";
 import EventAgendaBuilder from "@/app/component/EventAgendaBuilder";
-import {
-    GlobalTicketTemplate,
-    DEFAULT_TICKET_TEMPLATES,
-    getStoredTicketTemplates
-} from "@/data/ticketTemplates";
+import { api, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+import { recordText } from "../../_components/resource-state";
 
 interface InvitedPartner {
     id: string;
@@ -41,48 +37,65 @@ interface InvitedPartner {
     status: "Pending Acceptance" | "Accepted";
 }
 
-const AVAILABLE_PARTNERS = [
-    { id: "p1", name: "Apex Logistics UK", category: "Supply Chain & Fulfillment" },
-    { id: "p2", name: "Beauty Bar UK", category: "Retail & Cosmetics" },
-    { id: "p3", name: "EcoTech Clean Solutions", category: "Sustainability & CleanTech" },
-    { id: "p4", name: "Skyline Media Group", category: "Digital Marketing & PR" },
-    { id: "p5", name: "HealthHub Innovations", category: "Wellness & MedTech" },
-];
+interface TicketTemplate {
+    id: string;
+    name: string;
+    access: string;
+    description: string;
+    commission: string;
+    minPrice: number;
+    maxPrice: number;
+    defaultPrice: number;
+    isGiftOnly: boolean;
+}
+
+interface BusinessProfile {
+    user?: { name?: string; email?: string };
+}
 
 export default function CreateEventPage() {
     const router = useRouter();
+    const templatesResource = usePlatformResource<PlatformItem>("ticket_template", { isPublic: true });
+    const typesResource = usePlatformResource<PlatformItem>("event_type", { isPublic: true });
+    const partnersResource = usePlatformResource<PlatformItem>("business_partner");
+    const invitesResource = usePlatformResource<PlatformItem>("event_partner_invite");
+    const profileResource = useApiResource<BusinessProfile>("/dashboard/business/settings/profile");
     const [step, setStep] = useState(1);
     const [title, setTitle] = useState("");
     const [format, setFormat] = useState<"virtual" | "physical" | "hybrid">("virtual");
     const [isFormatOpen, setIsFormatOpen] = useState(true);
-    const [eventDate, setEventDate] = useState("2026-04-18");
-    const [startTime, setStartTime] = useState("10:00");
-    const [endTime, setEndTime] = useState("12:00");
-    const [virtualLink, setVirtualLink] = useState("https://meet.google.com/abc-defg-hij");
-    const [physicalVenue, setPhysicalVenue] = useState("ExCeL London, Hall 4, Royal Victoria Dock");
-    const [physicalSpaces, setPhysicalSpaces] = useState("150");
-    const [capacity, setCapacity] = useState("300");
-    const [selectedTemplateId, setSelectedTemplateId] = useState("tpl-general");
+    const [eventDate, setEventDate] = useState("");
+    const [startTime, setStartTime] = useState("");
+    const [endTime, setEndTime] = useState("");
+    const [virtualLink, setVirtualLink] = useState("");
+    const [physicalVenue, setPhysicalVenue] = useState("");
+    const [physicalSpaces, setPhysicalSpaces] = useState("");
+    const [capacity, setCapacity] = useState("");
+    const [selectedEventType, setSelectedEventType] = useState("");
+    const [selectedTemplateId, setSelectedTemplateId] = useState("");
     const [ticketPrice, setTicketPrice] = useState<number>(25);
     const [rewardQuota, setRewardQuota] = useState("50");
     const [submitted, setSubmitted] = useState(false);
+    const [submittedName, setSubmittedName] = useState("");
+    const [submitError, setSubmitError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Business Partnership Workflow (Storyline §4.4)
-    const [partnerSearch, setPartnerSearch] = useState("");
-    const [selectedPartnerId, setSelectedPartnerId] = useState(AVAILABLE_PARTNERS[0].id);
+    const [selectedPartnerId, setSelectedPartnerId] = useState("");
     const [partnerRole, setPartnerRole] = useState("Co-Host");
-    const [invitedPartners, setInvitedPartners] = useState<InvitedPartner[]>([
-        {
-            id: "p1",
-            name: "Apex Logistics UK",
-            category: "Supply Chain & Fulfillment",
-            role: "Co-Host & Logistics Sponsor",
-            status: "Pending Acceptance"
-        }
-    ]);
+    const [invitedPartners, setInvitedPartners] = useState<InvitedPartner[]>([]);
+
+    const availablePartners = (partnersResource.data ?? []).map((item) => ({
+        id: item.id,
+        name: recordText(item, ["name", "title"], "Unnamed business"),
+        category: recordText(item, ["category", "type"], "Exhibitor"),
+    }));
+
+    const eventTypes = (typesResource.data ?? [])
+        .map((item) => recordText(item, ["name", "label", "title"], ""))
+        .filter(Boolean);
 
     const handleAddPartner = () => {
-        const p = AVAILABLE_PARTNERS.find((item) => item.id === selectedPartnerId);
+        const p = availablePartners.find((item) => item.id === selectedPartnerId);
         if (!p) return;
         if (invitedPartners.some((item) => item.id === p.id)) return;
         setInvitedPartners([
@@ -97,40 +110,41 @@ export default function CreateEventPage() {
         ]);
     };
 
-    const [ticketTemplates, setTicketTemplates] = useState<GlobalTicketTemplate[]>(DEFAULT_TICKET_TEMPLATES);
-
-    useEffect(() => {
-        const list = getStoredTicketTemplates();
-        setTicketTemplates(list);
-        if (list.length > 0 && !list.some((t) => t.id === selectedTemplateId)) {
-            setSelectedTemplateId(list[0].id);
-            setTicketPrice(list[0].defaultPrice ?? (list[0].isGiftOnly || list[0].maxPrice === 0 ? 0 : Math.round((list[0].minPrice + list[0].maxPrice) / 2)));
-        }
-
-        const handleSync = (e: any) => {
-            const updated = e?.detail && Array.isArray(e.detail) ? e.detail : getStoredTicketTemplates();
-            setTicketTemplates(updated);
+    const ticketTemplates: TicketTemplate[] = (templatesResource.data ?? []).map((item) => {
+        const minPrice = Number(recordText(item, ["minPrice"], "0")) || 0;
+        const maxPrice = Number(recordText(item, ["maxPrice"], "0")) || 0;
+        const isGiftOnly = recordText(item, ["isGiftOnly"], "false").toLowerCase() === "true" || maxPrice === 0;
+        return {
+            id: item.id,
+            name: recordText(item, ["name", "title"], "Unnamed template"),
+            access: recordText(item, ["access"], "General"),
+            description: recordText(item, ["description"], ""),
+            commission: recordText(item, ["commission"], "Platform Split"),
+            minPrice,
+            maxPrice,
+            defaultPrice: Number(recordText(item, ["defaultPrice"], "0")) || (isGiftOnly ? 0 : Math.round((minPrice + maxPrice) / 2)),
+            isGiftOnly,
         };
-
-        window.addEventListener("ticket_templates_changed", handleSync);
-        window.addEventListener("storage", handleSync);
-        return () => {
-            window.removeEventListener("ticket_templates_changed", handleSync);
-            window.removeEventListener("storage", handleSync);
-        };
-    }, []);
+    });
 
     const handleRemovePartner = (id: string) => {
         setInvitedPartners(invitedPartners.filter((p) => p.id !== id));
     };
 
     const activeTemplate =
-        ticketTemplates.find((t) => t.id === selectedTemplateId) ||
-        ticketTemplates[0] ||
-        DEFAULT_TICKET_TEMPLATES[0];
+        ticketTemplates.find((t) => t.id === selectedTemplateId) || ticketTemplates[0];
+    const effectiveTemplateId = activeTemplate?.id ?? "";
+    const effectiveTicketPrice =
+        selectedTemplateId === effectiveTemplateId
+            ? ticketPrice
+            : (activeTemplate?.defaultPrice ?? ticketPrice);
+    const effectiveEventType = eventTypes.includes(selectedEventType)
+        ? selectedEventType
+        : (eventTypes[0] ?? "");
 
-    const isPriceValid =
-        ticketPrice >= activeTemplate.minPrice && ticketPrice <= activeTemplate.maxPrice;
+    const isPriceValid = activeTemplate
+        ? effectiveTicketPrice >= activeTemplate.minPrice && effectiveTicketPrice <= activeTemplate.maxPrice
+        : false;
 
     const handleTemplateSelect = (tplId: string) => {
         const tpl = ticketTemplates.find((t) => t.id === tplId);
@@ -145,13 +159,59 @@ export default function CreateEventPage() {
         }
     };
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!isPriceValid) return;
-        setSubmitted(true);
-        setTimeout(() => {
-            router.push("/dashboard/business/events");
-        }, 1500);
+        if (!isPriceValid || !activeTemplate || !eventDate) return;
+
+        setIsSubmitting(true);
+        setSubmitError(null);
+        try {
+            const start = `${eventDate}T${startTime || "09:00"}:00`;
+            const end = `${eventDate}T${endTime || "17:00"}:00`;
+            const organizer = recordText(profileResource.data?.user ?? {}, ["name"], "Business Exhibitor");
+            const created = await api.post<{ id: string; name?: string }>("/event", {
+                name: title.trim(),
+                description: `${activeTemplate.name} — ${activeTemplate.access} access. ${activeTemplate.description}`.trim(),
+                startDate: start,
+                endDate: end,
+                location: format === "virtual" ? virtualLink : physicalVenue,
+                eventType: effectiveEventType,
+                category: effectiveEventType || "Expo",
+                type: effectiveEventType || "Expo",
+                format: format.toUpperCase(),
+                organizer,
+                videoUrl: virtualLink || undefined,
+                benefits: [activeTemplate.commission, activeTemplate.access].filter(Boolean),
+                tickets: [
+                    {
+                        name: activeTemplate.name,
+                        price: effectiveTicketPrice,
+                        quantity: Number(rewardQuota) || Number(capacity) || 100,
+                        type: activeTemplate.access,
+                        rules: `Admin template cap: £${activeTemplate.minPrice} – £${activeTemplate.maxPrice}`,
+                        eventCapacity: Number(capacity) || undefined,
+                    },
+                ],
+            });
+
+            for (const partner of invitedPartners) {
+                await invitesResource.create({
+                    eventId: created.id,
+                    partnerId: partner.id,
+                    name: partner.name,
+                    role: partner.role,
+                    status: partner.status,
+                });
+            }
+
+            setSubmittedName(created.name || title.trim());
+            setSubmitted(true);
+            window.setTimeout(() => router.push("/dashboard/business/events"), 1200);
+        } catch (err) {
+            setSubmitError(err instanceof Error ? err.message : "Unable to create event");
+        } finally {
+            setIsSubmitting(false);
+        }
     };
 
     return (
@@ -234,12 +294,20 @@ export default function CreateEventPage() {
                         Event Submitted to Admin Approval Queue
                     </h2>
                     <p className="text-xs text-slate-600">
-                        Your event &quot;{title || "New Booth Showcase"}&quot; uses the{" "}
-                        <strong>{activeTemplate.name}</strong> (£{ticketPrice}) and is compliant with Season Pass caps.
+                        Your event &quot;{submittedName || title}&quot; was submitted for admin approval using{" "}
+                        <strong>{activeTemplate?.name || "the selected template"}</strong>.
                     </p>
                 </div>
             ) : (
                 <form onSubmit={handleSubmit} className="bg-white rounded-xl border border-slate-200/80 shadow-sm p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+                    {submitError && (
+                        <p className="text-xs font-bold text-red-600">{submitError}</p>
+                    )}
+                    {(templatesResource.error || typesResource.error || profileResource.error) && (
+                        <p className="text-xs font-bold text-red-600">
+                            {templatesResource.error || typesResource.error || profileResource.error}
+                        </p>
+                    )}
                     {step === 1 && (
                         <div className="space-y-3.5 sm:space-y-4">
                             <div className="pb-2 sm:pb-2.5 border-b border-slate-100">
@@ -357,9 +425,28 @@ export default function CreateEventPage() {
                                     required
                                     value={title}
                                     onChange={(e) => setTitle(e.target.value)}
-                                    placeholder="e.g. Live AI Product Launch & Q&A"
+                                    placeholder="Event title"
                                     className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                                 />
+                            </div>
+
+                            <div className="space-y-1">
+                                <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1">
+                                    <span>Event Type</span>
+                                    <Tooltip content="Event types are configured by platform administrators.">
+                                        <Info className="w-3.5 h-3.5 text-slate-400 hover:text-slate-600 cursor-help shrink-0" />
+                                    </Tooltip>
+                                </label>
+                                <select
+                                    value={effectiveEventType}
+                                    onChange={(e) => setSelectedEventType(e.target.value)}
+                                    className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-orange-500"
+                                >
+                                    <option value="">{typesResource.loading ? "Loading types..." : "No event types available"}</option>
+                                    {eventTypes.map((type) => (
+                                        <option key={type} value={type}>{type}</option>
+                                    ))}
+                                </select>
                             </div>
 
                             {/* Schedule & Times */}
@@ -423,7 +510,7 @@ export default function CreateEventPage() {
                                         type="url"
                                         value={virtualLink}
                                         onChange={(e) => setVirtualLink(e.target.value)}
-                                        placeholder="https://meet.google.com/abc-defg-hij"
+                                        placeholder="https://..."
                                         className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                                     />
                                 </div>
@@ -443,7 +530,7 @@ export default function CreateEventPage() {
                                             type="text"
                                             value={physicalVenue}
                                             onChange={(e) => setPhysicalVenue(e.target.value)}
-                                            placeholder="e.g. ExCeL London, Hall 4, Royal Victoria Dock, E16 1XL"
+                                            placeholder="Venue name and address"
                                             className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                                         />
                                     </div>
@@ -460,7 +547,7 @@ export default function CreateEventPage() {
                                                 type="number"
                                                 value={physicalSpaces}
                                                 onChange={(e) => setPhysicalSpaces(e.target.value)}
-                                                placeholder="150"
+                                                placeholder="0"
                                                 className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-orange-500"
                                             />
                                         </div>
@@ -542,10 +629,9 @@ export default function CreateEventPage() {
                                             onChange={(e) => setSelectedPartnerId(e.target.value)}
                                             className="w-full bg-slate-50/70 border border-slate-200 px-3 py-2 rounded-lg text-xs font-medium text-slate-800 outline-none focus:border-orange-500 focus:bg-white transition-colors"
                                         >
-                                            {AVAILABLE_PARTNERS.map((p) => (
-                                                <option key={p.id} value={p.id}>
-                                                    {p.name} ({p.category})
-                                                </option>
+                                            <option value="">{partnersResource.loading ? "Loading businesses..." : "No businesses available"}</option>
+                                            {availablePartners.map((p) => (
+                                                <option key={p.id} value={p.id}>{p.name} ({p.category})</option>
                                             ))}
                                         </select>
                                     </div>
@@ -574,7 +660,8 @@ export default function CreateEventPage() {
                                     <button
                                         type="button"
                                         onClick={handleAddPartner}
-                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-orange-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+                                        disabled={!selectedPartnerId}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-orange-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed"
                                     >
                                         <UserPlus className="w-3.5 h-3.5" /> Send Invitation
                                     </button>
@@ -669,8 +756,13 @@ export default function CreateEventPage() {
                             </div>
 
                             <div className="space-y-2">
+                                {ticketTemplates.length === 0 && (
+                                    <p className="text-xs font-medium text-slate-500">
+                                        {templatesResource.loading ? "Loading ticket templates..." : "No active ticket templates available."}
+                                    </p>
+                                )}
                                 {ticketTemplates.map((tpl) => {
-                                    const selected = tpl.id === selectedTemplateId;
+                                    const selected = tpl.id === effectiveTemplateId;
                                     return (
                                         <div
                                             key={tpl.id}
@@ -699,24 +791,24 @@ export default function CreateEventPage() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                                 <div className="space-y-1">
                                     <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1">
-                                        <span>Your Ticket Price (£{activeTemplate.minPrice} – £{activeTemplate.maxPrice} Cap)</span>
+                                        <span>Your Ticket Price (£{activeTemplate?.minPrice ?? 0} – £{activeTemplate?.maxPrice ?? 0} Cap)</span>
                                         <Tooltip content="Set your attendee pass price within the admin-approved price cap.">
                                             <Info className="w-3.5 h-3.5 text-slate-400 hover:text-slate-600 cursor-help shrink-0" />
                                         </Tooltip>
                                     </label>
                                     <input
                                         type="number"
-                                        min={activeTemplate.minPrice}
-                                        max={activeTemplate.maxPrice}
-                                        value={ticketPrice}
+                                        min={activeTemplate?.minPrice ?? 0}
+                                        max={activeTemplate?.maxPrice ?? 0}
+                                        value={effectiveTicketPrice}
                                         onChange={(e) => setTicketPrice(Number(e.target.value))}
-                                        disabled={activeTemplate.maxPrice === 0}
+                                        disabled={!activeTemplate || activeTemplate.maxPrice === 0}
                                         className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:border-orange-500 disabled:bg-slate-100"
                                     />
                                     {!isPriceValid && (
                                         <p className="text-[11px] font-bold text-red-600 flex items-center gap-1 mt-1">
                                             <AlertCircle className="w-3.5 h-3.5" /> Price cannot exceed Admin cap of £
-                                            {activeTemplate.maxPrice}.
+                                            {activeTemplate?.maxPrice ?? 0}.
                                         </p>
                                     )}
                                 </div>
@@ -816,11 +908,11 @@ export default function CreateEventPage() {
                                     <div className="space-y-1.5 text-xs">
                                         <div className="flex items-center justify-between">
                                             <span className="text-slate-500 font-medium">Template</span>
-                                            <span className="font-bold text-slate-900 text-right">{activeTemplate.name}</span>
+                                            <span className="font-bold text-slate-900 text-right">{activeTemplate?.name || "No template selected"}</span>
                                         </div>
                                         <div className="flex items-center justify-between">
                                             <span className="text-slate-500 font-medium">Ticket Price</span>
-                                            <span className="font-extrabold text-emerald-600 text-sm">£{ticketPrice}</span>
+                                            <span className="font-extrabold text-emerald-600 text-sm">£{effectiveTicketPrice}</span>
                                         </div>
                                         <div className="flex items-center justify-between">
                                             <span className="text-slate-500 font-medium">Total Passes</span>
@@ -878,9 +970,10 @@ export default function CreateEventPage() {
                                 </button>
                                 <button
                                     type="submit"
-                                    className="px-5 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-emerald-700 cursor-pointer shadow-xs transition-colors"
+                                    disabled={isSubmitting || !isPriceValid}
+                                    className="px-5 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-emerald-700 cursor-pointer shadow-xs transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
                                 >
-                                    Submit
+                                    {isSubmitting ? "Submitting..." : "Submit"}
                                 </button>
                             </div>
                         </div>

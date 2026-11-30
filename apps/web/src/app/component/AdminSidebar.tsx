@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -29,7 +29,9 @@ import {
   LogOut
 } from "lucide-react";
 import { ADMIN_NAV_GROUPS } from "./adminNavConfig";
-import { clearStoredUser } from "@/lib/auth";
+import { clearStoredUser, getStoredUser } from "@/lib/auth";
+import { type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
 interface AdminSidebarProps {
   isOpen: boolean;
@@ -58,9 +60,50 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Handshake
 };
 
+function roleLabel(role: string): string {
+  return role
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
 export default function AdminSidebar({ isOpen, setIsOpen }: AdminSidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const [user, setUser] = useState<{ name: string; email: string; role: string } | null>(null);
+  const approvalsResource = useApiResource<PlatformItem[]>("/admin/approvals/pending");
+  const disputesResource = useApiResource<PlatformItem[]>("/admin/disputes");
+
+  useEffect(() => {
+    setUser(getStoredUser());
+  }, []);
+
+  const badgeCounts = useMemo<Record<string, number>>(() => {
+    const approvals = approvalsResource.data?.length ?? 0;
+    const disputes =
+      disputesResource.data?.filter((item) => {
+        const status = String(item.status ?? "").toLowerCase();
+        return !["resolved", "closed", "dismissed"].includes(status);
+      }).length ?? 0;
+    return {
+      "/dashboard/admin/approvals": approvals,
+      "/dashboard/admin/disputes": disputes,
+    };
+  }, [approvalsResource.data, disputesResource.data]);
+
+  const resolveBadge = (href: string) => {
+    const count = badgeCounts[href] ?? 0;
+    return count > 0 ? count : undefined;
+  };
+
+  const displayName = user?.name?.trim() || "Admin";
+  const displayRole = user?.role ? roleLabel(user.role) : "Central Solution Verified";
+  const initials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join("");
 
   const handleLogout = () => {
     clearStoredUser();
@@ -207,6 +250,7 @@ export default function AdminSidebar({ isOpen, setIsOpen }: AdminSidebarProps) {
                     const isActive = item.exact
                       ? pathname === item.href
                       : pathname.startsWith(item.href);
+                    const badge = resolveBadge(item.href);
 
                     return (
                       <Link
@@ -228,15 +272,15 @@ export default function AdminSidebar({ isOpen, setIsOpen }: AdminSidebarProps) {
                           </span>
                           <span className="truncate">{item.label}</span>
                         </div>
-                        {item.badge && (
+                        {badge && (
                           <span
-                            className={`text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${
+                            className={`text-[9px] font-black px-1.5 py-0.5 rounded-full whitespace-nowrap shrink-0 ${
                               isActive
                                 ? "bg-orange-600 text-white"
                                 : "bg-orange-500 text-white border border-orange-400/40"
                             }`}
                           >
-                            {item.badge}
+                            {badge}
                           </span>
                         )}
                       </Link>
@@ -253,15 +297,15 @@ export default function AdminSidebar({ isOpen, setIsOpen }: AdminSidebarProps) {
       <div className="p-3 w-full border-t border-orange-500/80 bg-orange-700/20 shrink-0 space-y-2">
         <div className="flex items-center gap-2.5 px-1.5">
           <div className="w-8 h-8 rounded-xl bg-orange-100 flex items-center justify-center text-orange-900 font-black text-xs shrink-0 shadow-sm">
-            SA
+            {initials || "A"}
           </div>
           {isOpen && (
             <div className="text-left overflow-hidden min-w-0">
               <div className="text-xs font-extrabold truncate text-white leading-tight">
-                Super Admin
+                {displayName}
               </div>
               <div className="text-[10px] text-orange-200 font-semibold tracking-wide truncate">
-                Central Solution Verified
+                {displayRole}
               </div>
             </div>
           )}

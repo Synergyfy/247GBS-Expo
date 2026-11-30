@@ -1,3 +1,5 @@
+import type { PlatformItem } from "@/lib/api";
+
 export interface PassPlan {
     id: string;
     name: string;
@@ -8,23 +10,23 @@ export interface PassPlan {
     type: 'visitor' | 'business';
 }
 
-export const PASS_PLANS: PassPlan[] = [
-    {
-        id: "annual_visitor_pass",
-        name: "Annual All-Access Pass",
-        price: 75,
-        description: "Best value. Entry to all 4 seasons in 2026. Includes 24/7 lobby access.",
-        features: ["4 Seasons Entry", "VIP Lounge Access", "Priority Queue", "Premium Rewards"],
-        popular: true,
-        type: 'visitor'
-    },
-    {
-        id: "annual_business_pass",
-        name: "Annual All-Access Pass",
-        price: 75,
-        description: "Mandatory platform entry pass. Entry to all seasons in 2026. Includes 24/7 lobby access.",
-        features: ["All Seasons Entry", "VIP Lounge Access", "Priority Queue", "Premium Rewards"],
-        popular: true,
-        type: 'business'
-    }
-];
+export const PASS_PLANS: PassPlan[] = [];
+
+type PassPlanRecord = PlatformItem & Record<string, unknown>;
+
+export function toPassPlan(record: PassPlanRecord): PassPlan {
+  const price = Number(record.price);
+  const features = Array.isArray(record.features)
+    ? record.features.filter((feature): feature is string => typeof feature === "string")
+    : [];
+
+  return {
+    id: record.id,
+    name: typeof record.name === "string" ? record.name : "Season Access Pass",
+    price: Number.isFinite(price) ? price : 0,
+    description: typeof record.description === "string" ? record.description : "",
+    features,
+    popular: record.popular === true || record.popular === "true",
+    type: record.type === "business" ? "business" : "visitor",
+  };
+}

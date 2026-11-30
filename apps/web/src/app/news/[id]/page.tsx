@@ -1,7 +1,6 @@
 "use client";
 
-import { use, useState, useEffect } from "react";
-import { motion } from "framer-motion";
+import { use, useState } from "react";
 import { 
   Calendar, 
   ArrowLeft, 
@@ -17,24 +16,29 @@ import {
 import Link from "next/link";
 import Navbar from "@/app/component/landing/Navbar";
 import Footer from "@/app/component/landing/Footer";
-import { NEWS_ITEMS } from "@/data/news";
+import { toNewsItem } from "@/data/news";
+import type { PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+
+type NewsRecord = PlatformItem & Record<string, unknown>;
 
 export default function NewsDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
-  const id = parseInt(resolvedParams.id);
-  const item = NEWS_ITEMS.find(n => n.id === id);
+  const id = resolvedParams.id;
+  const { data: records, error, loading } = useApiResource<NewsRecord[]>("/platform/public/news", undefined, false);
+  const newsItems = (records || []).map(toNewsItem);
+  const item = newsItems.find(n => n.id === id);
 
-  const [saved, setSaved] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
-
-  useEffect(() => {
+  const [saved, setSaved] = useState(() => {
+    if (typeof window === "undefined") return false;
     try {
-      const stored = JSON.parse(localStorage.getItem("expo_saved_articles") || "[]") as number[];
-      setSaved(stored.includes(id));
+      const stored = JSON.parse(window.localStorage.getItem("expo_saved_articles") || "[]") as string[];
+      return stored.includes(id);
     } catch {
-      setSaved(false);
+      return false;
     }
-  }, [id]);
+  });
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setFeedback(msg);
@@ -43,7 +47,7 @@ export default function NewsDetailPage({ params }: { params: Promise<{ id: strin
 
   const handleToggleSave = () => {
     try {
-      const stored = JSON.parse(localStorage.getItem("expo_saved_articles") || "[]") as number[];
+      const stored = JSON.parse(localStorage.getItem("expo_saved_articles") || "[]") as string[];
       const next = saved ? stored.filter((x) => x !== id) : [...new Set([...stored, id])];
       localStorage.setItem("expo_saved_articles", JSON.stringify(next));
       setSaved(!saved);
@@ -65,6 +69,26 @@ export default function NewsDetailPage({ params }: { params: Promise<{ id: strin
     window.open(shareUrls[platform], "_blank", "noopener,noreferrer");
     showToast(`Opened ${platform.charAt(0).toUpperCase() + platform.slice(1)} share dialog.`);
   };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white">
+        <p className="text-xs font-bold text-slate-500">Loading article...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white">
+        <div className="text-center">
+          <h1 className="text-xl font-bold mb-2 text-slate-900">Unable to Load Article</h1>
+          <p className="text-xs text-red-600 mb-4">{error}</p>
+          <Link href="/news" className="text-orange-600 font-bold hover:underline text-sm">Return to News</Link>
+        </div>
+      </div>
+    );
+  }
 
   if (!item) {
     return (
@@ -124,7 +148,7 @@ export default function NewsDetailPage({ params }: { params: Promise<{ id: strin
 
           <div className="relative h-48 sm:h-72 md:h-96 rounded-2xl sm:rounded-3xl overflow-hidden mb-6 sm:mb-10 bg-slate-900 shadow-md">
             <img
-              src={item.image}
+              src={item.image || "https://images.unsplash.com/photo-1499750310107-5fef28a66643?q=80&w=1200&auto=format&fit=crop"}
               alt={item.title}
               className="w-full h-full object-cover"
             />
@@ -190,10 +214,10 @@ export default function NewsDetailPage({ params }: { params: Promise<{ id: strin
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <h2 className="text-base sm:text-2xl font-extrabold mb-4 sm:mb-8">More from the Pulse</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-6">
-            {NEWS_ITEMS.filter(n => n.id !== id).slice(0, 3).map((news) => (
+            {newsItems.filter(n => n.id !== id).slice(0, 3).map((news) => (
               <Link key={news.id} href={`/news/${news.id}`} className="group bg-white rounded-2xl overflow-hidden border border-slate-200/80 hover:border-orange-300 transition-all shadow-xs">
                 <div className="relative h-32 sm:h-40 bg-slate-900">
-                  <img src={news.image} alt={news.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" />
+                  <img src={news.image || "https://images.unsplash.com/photo-1499750310107-5fef28a66643?q=80&w=800&auto=format&fit=crop"} alt={news.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" />
                 </div>
                 <div className="p-3.5 sm:p-4">
                   <span className="text-[9px] font-bold text-orange-600 uppercase tracking-wider mb-1 block">{news.category}</span>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
     Ticket,
@@ -12,15 +12,22 @@ import {
     ChevronDown,
     Sliders,
     AlertCircle,
-    Info,
-    CheckCircle2,
 } from "lucide-react";
 import Modal from "@/app/component/Modal";
-import {
-    GlobalTicketTemplate,
-    DEFAULT_TICKET_TEMPLATES,
-    getStoredTicketTemplates,
-} from "@/data/ticketTemplates";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+import { recordText } from "../../_components/resource-state";
+
+interface TicketTemplate {
+    id: string;
+    name: string;
+    description: string;
+    priceRange: string;
+    minPrice: number;
+    maxPrice: number;
+    defaultPrice: number;
+    isGiftOnly: boolean;
+}
 
 interface TicketTier {
     id: string;
@@ -35,34 +42,46 @@ interface TicketTier {
 }
 
 export default function TicketTiersPage() {
+    const templatesResource = usePlatformResource<PlatformItem>("ticket_template", { isPublic: true });
+    const tiersResource = usePlatformResource<PlatformItem>("business_ticket_tier");
     const [showCapPolicy, setShowCapPolicy] = useState(false);
     const [editingTier, setEditingTier] = useState<TicketTier | null>(null);
     const [priceInput, setPriceInput] = useState<number | string>(0);
     const [quotaInput, setQuotaInput] = useState<number | string>(0);
-
-    // Create New Event Pass Modal state (synced with Admin Ticket Templates)
-    const [adminTemplates, setAdminTemplates] = useState<GlobalTicketTemplate[]>(DEFAULT_TICKET_TEMPLATES);
     const [isCreateOpen, setIsCreateOpen] = useState(false);
-    const [selectedTemplateId, setSelectedTemplateId] = useState(DEFAULT_TICKET_TEMPLATES[0].id);
+    const [selectedTemplateId, setSelectedTemplateId] = useState("");
     const [newPassName, setNewPassName] = useState("");
     const [newPassPrice, setNewPassPrice] = useState<number | string>(25);
     const [newPassQuota, setNewPassQuota] = useState<number | string>(100);
-    const [toastMsg, setToastMsg] = useState<string | null>(null);
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [isSaving, setIsSaving] = useState(false);
 
-    useEffect(() => {
-        const load = () => {
-            const loaded = getStoredTicketTemplates().filter((t) => t.status === "Active");
-            if (loaded.length > 0) {
-                setAdminTemplates(loaded);
-                setSelectedTemplateId((prev) =>
-                    loaded.some((t) => t.id === prev) ? prev : loaded[0].id
-                );
-            }
+    const adminTemplates: TicketTemplate[] = (templatesResource.data ?? []).map((item) => {
+        const minPrice = Number(recordText(item, ["minPrice"], "0")) || 0;
+        const maxPrice = Number(recordText(item, ["maxPrice"], "0")) || 0;
+        return {
+            id: item.id,
+            name: recordText(item, ["name", "title"], "Unnamed template"),
+            description: recordText(item, ["description"], ""),
+            priceRange: recordText(item, ["priceRange"], `£${minPrice} - £${maxPrice}`),
+            minPrice,
+            maxPrice,
+            defaultPrice: Number(recordText(item, ["defaultPrice"], "0")) || (maxPrice === 0 ? 0 : Math.round((minPrice + maxPrice) / 2)),
+            isGiftOnly: recordText(item, ["isGiftOnly"], "false").toLowerCase() === "true" || maxPrice === 0,
         };
-        load();
-        window.addEventListener("ticket_templates_changed", load);
-        return () => window.removeEventListener("ticket_templates_changed", load);
-    }, []);
+    });
+
+    const tiers: TicketTier[] = (tiersResource.data ?? []).map((item) => ({
+        id: item.id,
+        name: recordText(item, ["name"], "Unnamed pass"),
+        templateName: recordText(item, ["templateName"], "Admin template"),
+        minCap: Number(recordText(item, ["minCap"], "0")) || 0,
+        maxCap: Number(recordText(item, ["maxCap"], "0")) || 0,
+        currentPrice: Number(recordText(item, ["currentPrice", "price"], "0")) || 0,
+        sold: Number(recordText(item, ["sold"], "0")) || 0,
+        quota: Number(recordText(item, ["quota"], "0")) || 0,
+        status: recordText(item, ["status"], "Active"),
+    }));
 
     const activeTemplate =
         adminTemplates.find((t) => t.id === selectedTemplateId) || adminTemplates[0];
@@ -78,6 +97,7 @@ export default function TicketTiersPage() {
 
     const openCreateModal = () => {
         const first = adminTemplates[0];
+        if (!first) return;
         setSelectedTemplateId(first.id);
         setNewPassName("");
         setNewPassPrice(first.maxPrice === 0 ? 0 : (first.defaultPrice ?? first.minPrice));
@@ -85,61 +105,32 @@ export default function TicketTiersPage() {
         setIsCreateOpen(true);
     };
 
-    const handleCreatePass = (e: React.FormEvent) => {
+    const handleCreatePass = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!newPassName.trim() || !isNewPriceValid || !isNewQuotaValid || !activeTemplate) return;
-        const created: TicketTier = {
-            id: `T-0${tiers.length + 1}`,
-            name: newPassName.trim(),
-            templateName: activeTemplate.name,
-            minCap: activeTemplate.minPrice,
-            maxCap: activeTemplate.maxPrice,
-            currentPrice: isNewFree ? 0 : newPriceNum,
-            sold: 0,
-            quota: newQuotaNum,
-            status: isNewFree ? "Synced with MCOM Rewards" : "Active",
-        };
-        setTiers((prev) => [created, ...prev]);
-        setIsCreateOpen(false);
-        setToastMsg(`Created "${created.name}" under ${activeTemplate.name}!`);
-        setTimeout(() => setToastMsg(null), 3500);
-    };
 
-    const [tiers, setTiers] = useState<TicketTier[]>([
-        {
-            id: "T-01",
-            name: "Standard Booth & Keynote Pass",
-            templateName: "Admin General Access Template",
-            minCap: 0,
-            maxCap: 50,
-            currentPrice: 25,
-            sold: 310,
-            quota: 400,
-            status: "Active",
-        },
-        {
-            id: "T-02",
-            name: "VIP Executive Demo & Consultation Pass",
-            templateName: "Admin VIP Tier Template",
-            minCap: 50,
-            maxCap: 250,
-            currentPrice: 120,
-            sold: 37,
-            quota: 50,
-            status: "Active",
-        },
-        {
-            id: "T-03",
-            name: "MCOM Loyalty & Referral Gift Pass",
-            templateName: "Admin Reward Pass Template",
-            minCap: 0,
-            maxCap: 0,
-            currentPrice: 0,
-            sold: 65,
-            quota: 100,
-            status: "Synced with MCOM Rewards",
-        },
-    ]);
+        setIsSaving(true);
+        setActionError(null);
+        try {
+            await tiersResource.create({
+                name: newPassName.trim(),
+                templateName: activeTemplate.name,
+                templateId: activeTemplate.id,
+                minCap: activeTemplate.minPrice,
+                maxCap: activeTemplate.maxPrice,
+                currentPrice: isNewFree ? 0 : newPriceNum,
+                sold: 0,
+                quota: newQuotaNum,
+                status: isNewFree ? "Synced with MCOM Rewards" : "Active",
+            });
+            setIsCreateOpen(false);
+            setNewPassName("");
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : "Unable to create pass");
+        } finally {
+            setIsSaving(false);
+        }
+    };
 
     const openEditModal = (tier: TicketTier) => {
         setEditingTier(tier);
@@ -157,16 +148,23 @@ export default function TicketTiersPage() {
         : false;
     const isQuotaValid = editingTier ? (numQuota >= editingTier.sold && quotaInput !== "") : false;
 
-    const handleSaveTier = (e: React.FormEvent) => {
+    const handleSaveTier = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!editingTier) return;
-        if (!isPriceValid || !isQuotaValid) return;
-        setTiers(
-            tiers.map((t) =>
-                t.id === editingTier.id ? { ...t, currentPrice: numPrice, quota: numQuota } : t
-            )
-        );
-        setEditingTier(null);
+        if (!editingTier || !isPriceValid || !isQuotaValid) return;
+
+        setIsSaving(true);
+        setActionError(null);
+        try {
+            await tiersResource.update(editingTier.id, {
+                currentPrice: numPrice,
+                quota: numQuota,
+            });
+            setEditingTier(null);
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : "Unable to update pass");
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     return (
@@ -198,7 +196,8 @@ export default function TicketTiersPage() {
                     <button
                         type="button"
                         onClick={openCreateModal}
-                        className="px-3.5 py-1.5 bg-orange-600 text-white rounded-lg text-[11px] font-bold uppercase tracking-wider hover:bg-orange-700 transition-all cursor-pointer"
+                        disabled={adminTemplates.length === 0}
+                        className="px-3.5 py-1.5 bg-orange-600 text-white rounded-lg text-[11px] font-bold uppercase tracking-wider hover:bg-orange-700 transition-all cursor-pointer disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed"
                     >
                         + New Event Pass
                     </button>
@@ -209,10 +208,10 @@ export default function TicketTiersPage() {
             <div>
                 <div className="flex lg:grid lg:grid-cols-4 gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
                     {[
-                        { label: "Passes Issued", value: "412", sub: "Across 3 active templates", icon: Ticket, color: "text-orange-600" },
-                        { label: "Gross Ticket Sales", value: "£12,190", sub: "100% cap compliant", icon: TrendingUp, color: "text-emerald-600" },
-                        { label: "MCOM Gift Passes", value: "65 / 100", sub: "Synced to MCOM Rewards", icon: Gift, color: "text-purple-600" },
-                        { label: "Remaining Quota", value: "138", sub: "Available for booking", icon: Users, color: "text-blue-600" },
+                        { label: "Passes Issued", value: String(tiers.reduce((sum, tier) => sum + tier.sold, 0)), sub: `${tiers.length} tiers configured`, icon: Ticket, color: "text-orange-600" },
+                        { label: "Gross Ticket Sales", value: `£${tiers.reduce((sum, tier) => sum + tier.sold * tier.currentPrice, 0).toLocaleString()}`, sub: "From configured tiers", icon: TrendingUp, color: "text-emerald-600" },
+                        { label: "MCOM Gift Passes", value: String(tiers.filter((tier) => tier.currentPrice === 0).reduce((sum, tier) => sum + tier.sold, 0)), sub: "Free and reward passes", icon: Gift, color: "text-purple-600" },
+                        { label: "Remaining Quota", value: String(tiers.reduce((sum, tier) => sum + Math.max(0, tier.quota - tier.sold), 0)), sub: "Available passes", icon: Users, color: "text-blue-600" },
                     ].map((stat, i) => (
                         <div
                             key={i}
@@ -244,8 +243,20 @@ export default function TicketTiersPage() {
                     <h2 className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-wider">
                         Active Admin Ticket Templates
                     </h2>
-                    <span className="text-[11px] font-bold text-emerald-600">Season Cap Enforced</span>
+                    <span className="text-[11px] font-bold text-slate-400 whitespace-nowrap shrink-0">{tiers.length} tiers</span>
                 </div>
+
+                {(templatesResource.error || tiersResource.error || actionError) && (
+                    <p className="px-3.5 py-3 text-xs font-bold text-red-600">
+                        {actionError || templatesResource.error || tiersResource.error}
+                    </p>
+                )}
+                {tiersResource.loading && tiers.length === 0 && (
+                    <div className="p-8 text-center text-xs text-slate-500">Loading...</div>
+                )}
+                {!tiersResource.loading && tiers.length === 0 && (
+                    <div className="p-8 text-center text-xs text-slate-500">No ticket tiers recorded</div>
+                )}
 
                 {tiers.map((tier) => (
                     <div
@@ -439,27 +450,15 @@ export default function TicketTiersPage() {
                             </button>
                             <button
                                 type="submit"
-                                disabled={!isPriceValid || !isQuotaValid}
-                                className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-colors ${
-                                    !isPriceValid || !isQuotaValid
-                                        ? "bg-slate-200 text-slate-400 cursor-not-allowed"
-                                        : "bg-orange-600 text-white hover:bg-orange-700 cursor-pointer shadow-sm"
-                                }`}
+                                disabled={!isPriceValid || !isQuotaValid || isSaving}
+                                className="px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold uppercase tracking-wider hover:bg-orange-700 cursor-pointer shadow-sm disabled:bg-slate-200 disabled:text-slate-400 whitespace-nowrap shrink-0"
                             >
-                                Save Changes
+                                {isSaving ? "Saving..." : "Save"}
                             </button>
                         </div>
                     </form>
                 )}
             </Modal>
-
-            {/* Floating Toast */}
-            {toastMsg && (
-                <div className="fixed top-6 right-4 sm:right-8 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold flex items-center gap-2 max-w-sm">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{toastMsg}</span>
-                </div>
-            )}
 
             {/* Create New Event Pass Modal (Mobile Responsive + Admin Cap Enforced) */}
             <Modal
@@ -504,7 +503,7 @@ export default function TicketTiersPage() {
                             required
                             value={newPassName}
                             onChange={(e) => setNewPassName(e.target.value)}
-                            placeholder="e.g. Early Bird Workshop Pass"
+                            placeholder="Event pass name"
                             className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:border-orange-500"
                         />
                     </div>
@@ -586,14 +585,10 @@ export default function TicketTiersPage() {
                         </button>
                         <button
                             type="submit"
-                            disabled={!newPassName.trim() || !isNewPriceValid || !isNewQuotaValid}
-                            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-colors ${
-                                !newPassName.trim() || !isNewPriceValid || !isNewQuotaValid
-                                    ? "bg-slate-200 text-slate-400 cursor-not-allowed"
-                                    : "bg-orange-600 text-white hover:bg-orange-700 cursor-pointer shadow-sm"
-                            }`}
+                            disabled={!newPassName.trim() || !isNewPriceValid || !isNewQuotaValid || isSaving}
+                            className="px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold uppercase tracking-wider hover:bg-orange-700 cursor-pointer shadow-sm disabled:bg-slate-200 disabled:text-slate-400 whitespace-nowrap shrink-0"
                         >
-                            Create
+                            {isSaving ? "Saving..." : "Create"}
                         </button>
                     </div>
                 </form>

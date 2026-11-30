@@ -34,7 +34,7 @@ export const CUSTOMER_NAV_GROUPS: CustomerNavGroup[] = [
     icon: Compass,
     items: [
       { label: "Overview", href: "/dashboard/customer", icon: LayoutDashboard },
-      { label: "Discover Events", href: "/dashboard/customer/events", icon: Globe, badge: "LIVE" },
+      { label: "Discover Events", href: "/dashboard/customer/events", icon: Globe },
       { label: "Expo Hall & Booths", href: "/dashboard/customer/booths", icon: Store },
       { label: "Live Schedule", href: "/dashboard/customer/schedule", icon: Calendar }
     ]
@@ -62,7 +62,7 @@ export const CUSTOMER_NAV_GROUPS: CustomerNavGroup[] = [
 
 export const CUSTOMER_MOBILE_PRIMARY_TABS: CustomerNavItem[] = [
   { label: "Overview", href: "/dashboard/customer", icon: LayoutDashboard },
-  { label: "Events", href: "/dashboard/customer/events", icon: Globe, badge: "LIVE" },
+  { label: "Events", href: "/dashboard/customer/events", icon: Globe },
   { label: "Booths", href: "/dashboard/customer/booths", icon: Store },
   { label: "Tickets", href: "/dashboard/customer/tickets", icon: Ticket }
 ];

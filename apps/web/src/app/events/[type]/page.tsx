@@ -3,29 +3,53 @@
 import { useState, use } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Calendar, MapPin, Info, Plus, Check, Star, Play, X,
+  Calendar, MapPin, Plus, Check, Star, Play, X,
   ArrowRight, Zap, ShieldCheck
 } from "lucide-react";
 import Link from "next/link";
 import Navbar from "@/app/component/landing/Navbar";
 import Footer from "@/app/component/landing/Footer";
 import Modal from "@/app/component/Modal";
-import { events, eventTypeInfo } from "@/data/events";
+import { getEventTypeInfo, toPublicEvent, type PublicEvent } from "@/data/events";
+import type { ExpoApiEvent } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+
+interface EventCartItem {
+  id: string;
+  name: string;
+  price: number;
+  tierId?: string;
+  type: "ticket";
+  quantity: number;
+  eventId: string;
+}
 
 export default function EventTypePage({ params }: { params: Promise<{ type: string }> }) {
   const resolvedParams = use(params);
-  const type = resolvedParams.type as keyof typeof eventTypeInfo;
+  const type = resolvedParams.type;
 
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
-  const [cart, setCart] = useState<any[]>([]);
-  const [selectedEventInfo, setSelectedEventInfo] = useState<any>(null);
+  const [cart, setCart] = useState<EventCartItem[]>([]);
+  const [selectedEventInfo, setSelectedEventInfo] = useState<PublicEvent | null>(null);
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [isPlayingPreview, setIsPlayingPreview] = useState(false);
 
-  const info = eventTypeInfo[type];
-  const filteredEvents = events.filter(e => e.type === type);
+  const { data: apiEvents, error, loading } = useApiResource<ExpoApiEvent[]>("/event", undefined, false);
 
-  const toggleEvent = (event: any) => {
+  const info = getEventTypeInfo(type);
+  const allEvents = (apiEvents || [])
+    .filter((event) => event.status === "PUBLISHED" || event.status === "ACTIVE")
+    .map(toPublicEvent);
+  const filteredEvents = allEvents.filter((event) => {
+    const value = `${event.type} ${event.category}`.toLowerCase();
+    if (event.type === type) return true;
+    if (type === "national") return value.includes("national") || value.includes("flagship");
+    if (type === "platform-led") return value.includes("platform") || value.includes("workshop");
+    if (type === "business-led") return value.includes("business") || value.includes("exhibitor");
+    return value.includes(type.toLowerCase());
+  });
+
+  const toggleEvent = (event: PublicEvent) => {
     const isSelected = selectedEvents.includes(event.id);
     if (isSelected) {
       setSelectedEvents(prev => prev.filter(id => id !== event.id));
@@ -35,7 +59,8 @@ export default function EventTypePage({ params }: { params: Promise<{ type: stri
       setCart(prev => [...prev, {
         id: 'standard',
         name: event.name,
-        price: 19,
+        price: event.price,
+        tierId: event.tierId,
         type: 'ticket',
         quantity: 1,
         eventId: event.id
@@ -153,6 +178,16 @@ export default function EventTypePage({ params }: { params: Promise<{ type: stri
             </div>
           </div>
 
+          {loading && (
+            <p className="mb-4 text-xs font-bold text-slate-500">Loading events...</p>
+          )}
+          {error && (
+            <p className="mb-4 text-xs font-bold text-red-600">Unable to load events: {error}</p>
+          )}
+          {!loading && !error && filteredEvents.length === 0 && (
+            <p className="mb-4 text-xs font-bold text-slate-500">No events published for this format yet.</p>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-6">
             {filteredEvents.map((event) => {
               const isSelected = selectedEvents.includes(event.id);
@@ -168,7 +203,7 @@ export default function EventTypePage({ params }: { params: Promise<{ type: stri
                 >
                   <div className="h-36 sm:h-44 relative overflow-hidden bg-slate-900">
                     <img
-                      src={event.fullImage}
+                      src={event.fullImage || "https://images.unsplash.com/photo-1540575467063-178a50c2df87?q=80&w=1200&auto=format&fit=crop"}
                       alt={event.name}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90"
                       loading="lazy"
@@ -190,7 +225,7 @@ export default function EventTypePage({ params }: { params: Promise<{ type: stri
                       <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-black/50 backdrop-blur-xs px-2 py-0.5 rounded-md">
                         <Calendar className="w-3 h-3 text-orange-400" /> {event.date.split(",")[0]}
                       </span>
-                      <span className="text-xs font-extrabold bg-orange-600 px-2 py-0.5 rounded-md">£19</span>
+                      <span className="text-xs font-extrabold bg-orange-600 px-2 py-0.5 rounded-md">£{event.price.toFixed(2)}</span>
                     </div>
                   </div>
 
@@ -299,7 +334,7 @@ export default function EventTypePage({ params }: { params: Promise<{ type: stri
           <div className="space-y-4">
             <div className="relative rounded-xl overflow-hidden bg-slate-900 h-36 sm:h-48">
               <img
-                src={selectedEventInfo.fullImage}
+                src={selectedEventInfo.fullImage || "https://images.unsplash.com/photo-1540575467063-178a50c2df87?q=80&w=1200&auto=format&fit=crop"}
                 alt={selectedEventInfo.name}
                 className="w-full h-full object-cover opacity-85"
               />
@@ -321,7 +356,7 @@ export default function EventTypePage({ params }: { params: Promise<{ type: stri
             <div className="flex items-center justify-between pt-3 border-t border-slate-100">
               <div>
                 <p className="text-[10px] text-slate-400 uppercase font-bold">Admission</p>
-                <p className="text-lg font-black text-slate-900">£19.00</p>
+                <p className="text-lg font-black text-slate-900">£{Number(selectedEventInfo.price || 0).toFixed(2)}</p>
               </div>
               <button
                 onClick={() => {

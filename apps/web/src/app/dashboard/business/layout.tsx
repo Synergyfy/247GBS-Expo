@@ -4,9 +4,30 @@ import { useState } from "react";
 import BusinessSidebar from "../../component/BusinessSidebar";
 import BusinessMobileNav from "../../component/BusinessMobileNav";
 import DashboardHeader from "../../component/DashboardHeader";
+import { getStoredUser } from "@/lib/auth";
+import { useRequireAuth } from "@/lib/useRequireAuth";
 
 export default function BusinessLayout({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const ready = useRequireAuth(["business"]);
+  const storedUser = ready ? getStoredUser() : null;
+  const user = storedUser
+    ? {
+        name: storedUser.name,
+        role: "Business Account",
+        email: storedUser.email,
+        initials: storedUser.name
+          .split(" ")
+          .map((part) => part[0])
+          .join("")
+          .slice(0, 2)
+          .toUpperCase() || "EX",
+      }
+    : { name: "Exhibitor", role: "Business Account", email: "", initials: "EX" };
+
+  if (!ready) {
+    return <div className="min-h-screen bg-slate-50 flex items-center justify-center text-xs font-bold uppercase tracking-widest text-slate-500">Loading...</div>;
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex font-sans text-slate-900 overflow-x-clip max-w-full relative">
@@ -20,12 +41,7 @@ export default function BusinessLayout({ children }: { children: React.ReactNode
         }`}
       >
         <DashboardHeader
-          user={{
-            name: "Acme Corp",
-            role: "Verified Exhibitor",
-            email: "contact@acme.com",
-            initials: "AC"
-          }}
+          user={user}
           searchPlaceholder="Search MCOM products, events, or messages..."
           dashboardType="business"
         />
