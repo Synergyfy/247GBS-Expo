@@ -188,13 +188,13 @@ export default function BusinessSidebar({ isOpen, setIsOpen }: SidebarProps) {
       <div className="p-3 border-t border-orange-500/80 shrink-0 space-y-2.5">
         <div className={`flex items-center ${isOpen ? "gap-2.5 px-1" : "justify-center"}`}>
           <div className="w-8 h-8 rounded-full bg-white text-orange-600 font-extrabold text-xs flex items-center justify-center shrink-0">
-            AC
+            E
           </div>
           {isOpen && (
             <div className="text-left overflow-hidden min-w-0">
-              <div className="text-xs font-bold text-white truncate">Acme Corp</div>
+              <div className="text-xs font-bold text-white truncate">Exhibitor</div>
               <div className="text-[10px] text-orange-200 font-bold uppercase truncate">
-                Verified Partner • PRO
+                Business Account
               </div>
             </div>
           )}

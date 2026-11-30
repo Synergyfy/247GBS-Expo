@@ -19,12 +19,10 @@ export async function POST(req: NextRequest) {
 
     const stripe = getStripe();
     if (!stripe) {
-      // Graceful fallback for sandbox/preview deployments where STRIPE_SECRET_KEY is not yet added in Vercel
-      return NextResponse.json({
-        clientSecret: `pi_mock_${Date.now()}_secret_${Math.random().toString(36).substring(7)}`,
-        id: `pi_mock_${Date.now()}`,
-        sandbox: true,
-      });
+      return NextResponse.json(
+        { error: "Stripe payments are unavailable." },
+        { status: 503 }
+      );
     }
 
     const paymentIntent = await stripe.paymentIntents.create({

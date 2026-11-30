@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Plus,
@@ -17,33 +17,56 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { NEWS_ITEMS } from "@/data/news";
-import { DEFAULT_EVENT_CATEGORIES, getStoredCategories } from "@/data/categories";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+type NewsItem = {
+  id: string;
+  title: string;
+  category: string;
+  image: string;
+  date: string;
+  excerpt: string;
+  status: string;
+  views: number;
+};
+
+const textValue = (value: unknown, fallback = "") =>
+  typeof value === "string"
+    ? value
+    : typeof value === "number"
+      ? String(value)
+      : fallback;
+
+const numberValue = (value: unknown) =>
+  typeof value === "number" ? value : typeof value === "string" ? Number(value) || 0 : 0;
+
+const mapNewsItem = (item: PlatformItem): NewsItem => ({
+  id: item.id,
+  title: textValue(item.title, "Untitled story"),
+  category: textValue(item.category, "General"),
+  image: textValue(item.image, textValue(item.thumbnail, "/main_stage_banner.png")),
+  date: textValue(item.date, textValue(item.createdAt).slice(0, 10)),
+  excerpt: textValue(item.excerpt),
+  status: textValue(item.status, "PUBLISHED"),
+  views: numberValue(item.views ?? item.impressions),
+});
 
 export default function NewsManagementPage() {
-  const [news, setNews] = useState(NEWS_ITEMS);
+  const newsResource = usePlatformResource<PlatformItem>("news");
+  const typesResource = usePlatformResource<PlatformItem>("event_type");
+  const news = useMemo(() => (newsResource.data ?? []).map(mapNewsItem), [newsResource.data]);
+  const availableCategories = useMemo(() => {
+    const fromTypes = (typesResource.data ?? []).map((item) => textValue(item.name ?? item.label));
+    const fromNews = news.map((item) => item.category);
+    return Array.from(new Set([...fromTypes, ...fromNews].filter(Boolean)));
+  }, [typesResource.data, news]);
   const [searchTerm, setSearchTerm] = useState("");
-  const [availableCategories, setAvailableCategories] = useState<string[]>(DEFAULT_EVENT_CATEGORIES);
-
-  useEffect(() => {
-    setAvailableCategories(getStoredCategories());
-    const handleSync = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail)) {
-        setAvailableCategories(e.detail);
-      }
-    };
-    window.addEventListener("event_categories_changed", handleSync);
-    return () => window.removeEventListener("event_categories_changed", handleSync);
-  }, []);
-
-  // Modals
-  const [previewItem, setPreviewItem] = useState<(typeof NEWS_ITEMS)[0] | null>(null);
-  const [editItem, setEditItem] = useState<(typeof NEWS_ITEMS)[0] | null>(null);
+  const [previewItem, setPreviewItem] = useState<NewsItem | null>(null);
+  const [editItem, setEditItem] = useState<NewsItem | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editCategory, setEditCategory] = useState("");
-  const [deleteConfirmItem, setDeleteConfirmItem] = useState<(typeof NEWS_ITEMS)[0] | null>(null);
-
-  // Toast
+  const [deleteConfirmItem, setDeleteConfirmItem] = useState<NewsItem | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -51,42 +74,50 @@ export default function NewsManagementPage() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const loadError = newsResource.error || typesResource.error;
+
   const filteredNews = news.filter(
     (item) =>
       item.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
       item.category.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const publishedCount = news.filter((item) => item.status.toLowerCase() !== "draft").length;
+  const draftCount = news.length - publishedCount;
   const newsStats = [
     { label: "Total Stories", value: `${news.length}`, sub: "Editorial archive", icon: Newspaper, iconColor: "text-blue-600" },
-    { label: "Live Articles", value: "18", sub: "Publicly visible", icon: Eye, iconColor: "text-emerald-600" },
-    { label: "Drafts", value: "6", sub: "In editorial review", icon: Edit3, iconColor: "text-orange-600" },
-    { label: "Total Views", value: "128K", sub: "Platform impressions", icon: TrendingUp, iconColor: "text-purple-600" }
+    { label: "Live Articles", value: `${publishedCount}`, sub: "Published on Platform Pulse", icon: Eye, iconColor: "text-emerald-600" },
+    { label: "Drafts", value: `${draftCount}`, sub: "Awaiting publication", icon: Edit3, iconColor: "text-orange-600" },
+    { label: "Total Views", value: `${news.reduce((sum, item) => sum + item.views, 0)}`, sub: "Recorded impressions", icon: TrendingUp, iconColor: "text-purple-600" }
   ];
 
-  const handleOpenEdit = (item: (typeof NEWS_ITEMS)[0]) => {
+  const handleOpenEdit = (item: NewsItem) => {
     setEditItem(item);
     setEditTitle(item.title);
     setEditCategory(item.category);
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editItem) return;
-    setNews((prev) =>
-      prev.map((i) =>
-        i.id === editItem.id ? { ...i, title: editTitle, category: editCategory } : i
-      )
-    );
-    showToast(`Article "${editTitle}" updated`);
-    setEditItem(null);
+    try {
+      await newsResource.update(editItem.id, { title: editTitle, category: editCategory });
+      showToast(`Article "${editTitle}" updated`);
+      setEditItem(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Unable to update article");
+    }
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!deleteConfirmItem) return;
-    setNews((prev) => prev.filter((i) => i.id !== deleteConfirmItem.id));
-    showToast(`Article deleted from platform`);
-    setDeleteConfirmItem(null);
+    try {
+      await newsResource.remove(deleteConfirmItem.id);
+      showToast("Article deleted from platform");
+      setDeleteConfirmItem(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Unable to delete article");
+    }
   };
 
   return (
@@ -171,6 +202,11 @@ export default function NewsManagementPage() {
 
       {/* Content Container */}
       <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+        {loadError && (
+          <div className="px-4 py-2.5 border-b border-red-100 text-[11px] font-bold text-red-600">
+            {loadError}
+          </div>
+        )}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
           <div className="relative w-full sm:w-80 md:w-96">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
@@ -239,11 +275,11 @@ export default function NewsManagementPage() {
                     </span>
                   </td>
                   <td className="px-6 py-4">
-                    <span className="text-xs font-black text-slate-900">4.2K</span>
+                    <span className="text-xs font-black text-slate-900">{item.views}</span>
                   </td>
                   <td className="px-6 py-4">
-                    <span className="text-xs font-black text-emerald-600 uppercase tracking-wider">
-                      Published
+                    <span className={`text-xs font-black uppercase tracking-wider ${item.status.toLowerCase() === "draft" ? "text-orange-600" : "text-emerald-600"}`}>
+                      {item.status.toLowerCase() === "draft" ? "Draft" : "Published"}
                     </span>
                   </td>
                   <td className="px-6 py-4 text-right">
@@ -302,11 +338,11 @@ export default function NewsManagementPage() {
               </div>
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-black text-emerald-600 uppercase text-[10px] tracking-wider">
-                    Published
+                  <span className={`font-black uppercase text-[10px] tracking-wider ${item.status.toLowerCase() === "draft" ? "text-orange-600" : "text-emerald-600"}`}>
+                    {item.status.toLowerCase() === "draft" ? "Draft" : "Published"}
                   </span>
                   <span className="text-slate-300">•</span>
-                  <span className="font-bold text-slate-500">4.2K views</span>
+                  <span className="font-bold text-slate-500">{item.views} views</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -337,6 +373,15 @@ export default function NewsManagementPage() {
               </div>
             </div>
           ))}
+          {filteredNews.length === 0 && (
+            <div className="py-12 text-center px-4">
+              <Newspaper className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm font-bold text-slate-900">No stories found</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Published articles will appear here once created.
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -369,8 +414,7 @@ export default function NewsManagementPage() {
                 {previewItem.title}
               </h3>
               <p className="text-xs text-slate-600 font-medium mt-2 leading-relaxed">
-                {previewItem.excerpt ||
-                  "The 247GBS Expo platform has announced significant feature upgrades, expanding digital booth analytics and high-volume cross-border trade capabilities for all participating businesses."}
+                {previewItem.excerpt || "No preview text available."}
               </p>
             </div>
 

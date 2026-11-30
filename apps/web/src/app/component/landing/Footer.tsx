@@ -3,6 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Facebook, Twitter, Instagram, Linkedin, Mail, Globe, X } from "lucide-react";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 
 const SOCIAL_LINKS = [
   { Icon: Facebook, href: "https://facebook.com", label: "Facebook" },
@@ -13,6 +15,15 @@ const SOCIAL_LINKS = [
 
 export default function Footer() {
   const [legalDoc, setLegalDoc] = useState<"terms" | "privacy" | null>(null);
+  const { data: eventTypeRecords } = usePlatformResource<PlatformItem>("event_type", { isPublic: true });
+  const eventTypes = (eventTypeRecords || [])
+    .map(record => {
+      const value = record.name ?? record.title ?? record.key;
+      return typeof value === "string" && value.trim() ? value : "";
+    })
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(name => ({ name, href: `/events/${encodeURIComponent(name)}` }));
 
   return (
     <footer className="bg-slate-950 text-white pt-8 sm:pt-14 pb-24 sm:pb-14 border-t border-slate-900">
@@ -54,7 +65,11 @@ export default function Footer() {
               </h4>
               <ul className="space-y-2 text-xs text-slate-400">
                 <li><Link href="/tickets" className="hover:text-orange-400 transition-colors">Tickets & Cart</Link></li>
-                <li><Link href="/events/national" className="hover:text-orange-400 transition-colors">National Expo</Link></li>
+                {eventTypes.map(type => (
+                  <li key={type.name}>
+                    <Link href={type.href} className="hover:text-orange-400 transition-colors">{type.name}</Link>
+                  </li>
+                ))}
                 <li><Link href="/galleries" className="hover:text-orange-400 transition-colors">Exhibitor Halls</Link></li>
                 <li><Link href="/news" className="hover:text-orange-400 transition-colors">News & Trends</Link></li>
                 <li><Link href="/exhibit" className="hover:text-orange-400 transition-colors">Exhibitor Booths</Link></li>

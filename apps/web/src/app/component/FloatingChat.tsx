@@ -8,11 +8,7 @@ export default function FloatingChat() {
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [message, setMessage] = useState("");
-  const [chatHistory, setChatHistory] = useState([
-    { role: "other", text: "Hello! How can I help you today?", time: "10:00 AM" },
-    { role: "user", text: "I have a question about upcoming expos and tickets.", time: "10:05 AM" },
-    { role: "other", text: "Sure! You can explore all seasonal exhibitions or grab a Season Pass. What would you like to know?", time: "10:06 AM" },
-  ]);
+  const [chatHistory, setChatHistory] = useState<Array<{ role: "user" | "other"; text: string; time: string }>>([]);
   const [showHint, setShowHint] = useState(true);
 
   // Drag & Snap to Edge
@@ -28,20 +24,23 @@ export default function FloatingChat() {
     e.preventDefault();
     if (!message.trim()) return;
 
-    const newMessage = { 
-      role: "user", 
-      text: message, 
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+    const newMessage = {
+      role: "user" as const,
+      text: message,
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
-    setChatHistory([...chatHistory, newMessage]);
+    setChatHistory((prev) => [...prev, newMessage]);
     setMessage("");
 
     setTimeout(() => {
-      setChatHistory(prev => [...prev, { 
-        role: "other", 
-        text: "Thanks for reaching out! A 247GBS support specialist will be with you shortly.", 
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
-      }]);
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          role: "other" as const,
+          text: "Support is unavailable right now. Please try again later.",
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ]);
     }, 1000);
   };
 
@@ -134,8 +133,8 @@ export default function FloatingChat() {
                 <div>
                   <p className="font-extrabold text-xs sm:text-sm uppercase tracking-tight">Support Chat</p>
                   <div className="flex items-center gap-1.5">
-                    <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Agent Online</p>
+                    <div className="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0" />
+                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider whitespace-nowrap shrink-0">Support unavailable</p>
                   </div>
                 </div>
               </div>
@@ -159,20 +158,24 @@ export default function FloatingChat() {
 
             {/* Messages Area */}
             <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3 bg-slate-50 custom-scrollbar">
-              {chatHistory.map((msg, i) => (
-                <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[85%] p-3 rounded-2xl text-xs sm:text-sm leading-relaxed ${
-                    msg.role === 'user' 
-                      ? 'bg-orange-600 text-white rounded-tr-none shadow-xs' 
-                      : 'bg-white text-slate-800 rounded-tl-none border border-slate-100 shadow-xs'
-                  }`}>
-                    <p>{msg.text}</p>
-                    <p className={`text-[9px] mt-1 font-bold uppercase tracking-wider ${msg.role === 'user' ? 'text-orange-200' : 'text-slate-400'}`}>
-                      {msg.time}
-                    </p>
+              {chatHistory.length === 0 ? (
+                <p className="py-10 text-center text-[11px] text-slate-400">No messages yet</p>
+              ) : (
+                chatHistory.map((msg, i) => (
+                  <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`max-w-[85%] p-3 rounded-2xl text-xs sm:text-sm leading-relaxed ${
+                      msg.role === 'user'
+                        ? 'bg-orange-600 text-white rounded-tr-none shadow-xs'
+                        : 'bg-white text-slate-800 rounded-tl-none border border-slate-100 shadow-xs'
+                    }`}>
+                      <p>{msg.text}</p>
+                      <p className={`text-[9px] mt-1 font-bold uppercase tracking-wider ${msg.role === 'user' ? 'text-orange-200' : 'text-slate-400'}`}>
+                        {msg.time}
+                      </p>
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
 
             {/* Message Input */}
@@ -216,7 +219,7 @@ export default function FloatingChat() {
             exit={{ opacity: 0, x: 10 }}
             className="hidden sm:block mr-2 bg-white text-slate-900 rounded-xl shadow-lg border border-slate-100 px-3.5 py-2 text-xs font-semibold whitespace-nowrap pointer-events-none"
           >
-            Questions about 247 Expo? I&apos;m here to help!
+            Need help? Leave a message.
           </motion.div>
         )}
 
@@ -226,8 +229,8 @@ export default function FloatingChat() {
             onClick={() => setIsMinimized(false)}
             className="bg-slate-900 text-white px-3.5 py-2 rounded-full font-bold shadow-xl flex items-center gap-2 hover:bg-orange-600 transition-all active:scale-95 text-xs mr-1"
           >
-            <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="hidden sm:inline uppercase tracking-wider text-[10px]">Active Chat</span>
+            <div className="w-2 h-2 rounded-full bg-slate-300 shrink-0" />
+            <span className="hidden sm:inline uppercase tracking-wider text-[10px] whitespace-nowrap shrink-0">Chat</span>
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
         )}
@@ -256,11 +259,6 @@ export default function FloatingChat() {
                 Chat
               </span>
 
-              {/* Unread Indicator Dot: Cleanly positioned */}
-              <span className="absolute -top-1.5 -right-1.5 sm:-top-1 sm:-right-2 flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-60"></span>
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-red-400 border-2 border-white shadow-xs"></span>
-              </span>
             </div>
           )}
         </button>

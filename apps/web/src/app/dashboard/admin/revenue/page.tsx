@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   TrendingUp,
@@ -16,21 +16,110 @@ import {
   Wallet,
   X
 } from "lucide-react";
+import { platformApi, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+interface Settlement {
+  id: string;
+  recordId: string;
+  name: string;
+  amount: string;
+  date: string;
+  status: string;
+}
+
+interface Processor {
+  id: string;
+  recordId: string;
+  name: string;
+  status: string;
+  color: string;
+}
+
+const META_KEYS = new Set([
+  "id",
+  "kind",
+  "key",
+  "ownerId",
+  "status",
+  "createdAt",
+  "updatedAt",
+]);
+
+function recordData(record: PlatformItem): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !META_KEYS.has(key)),
+  );
+}
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function readNumber(source: Record<string, unknown>, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function formatCurrency(value: number): string {
+  return `£${value.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatDate(value: unknown): string {
+  if (typeof value !== "string") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function mapSettlement(record: PlatformItem): Settlement {
+  const source = record as Record<string, unknown>;
+  return {
+    id: readText(source, ["businessId", "reference"], record.id),
+    recordId: record.id,
+    name: readText(source, ["businessName", "name"], record.key ?? "Settlement"),
+    amount: formatCurrency(readNumber(source, ["amount", "heldAmount", "value"])),
+    date: formatDate(readText(source, ["releaseDate", "date"], record.createdAt)),
+    status: readText(source, ["status"], record.status),
+  };
+}
+
+function mapProcessor(record: PlatformItem): Processor {
+  const source = record as Record<string, unknown>;
+  const status = readText(source, ["status"], record.status);
+  return {
+    id: readText(source, ["code", "name"], record.key ?? record.id),
+    recordId: record.id,
+    name: readText(source, ["name", "title"], record.key ?? "Payment gateway"),
+    status,
+    color: status.toLowerCase().includes("active") ? "text-emerald-600" : "text-orange-600",
+  };
+}
 
 export default function FinancialHubPage() {
+  const statsResource = useApiResource<Record<string, number>>("/admin/revenue/stats");
+  const disputesResource = useApiResource<PlatformItem[]>("/admin/disputes");
+  const settlementsResource = usePlatformResource<PlatformItem>("settlement");
+  const gatewaysResource = usePlatformResource<PlatformItem>("payment_gateway");
+  const configResource = usePlatformResource<PlatformItem>("admin_config");
+
   const [activeTab, setActiveTab] = useState("overview");
-  const [settlements, setSettlements] = useState([
-    { id: "BUS-44210", name: "Global Tech Corp", amount: "£42,000.00", date: "Feb 05, 2026", status: "In Escrow" },
-    { id: "BUS-44211", name: "Urban Threads Co.", amount: "£8,450.00", date: "Today", status: "Processing" },
-    { id: "BUS-44212", name: "EcoHome Solutions", amount: "£12,200.00", date: "Feb 08, 2026", status: "Disputed Hold" }
-  ]);
   const [showBulkReleaseModal, setShowBulkReleaseModal] = useState(false);
-  const [manageTarget, setManageTarget] = useState<(typeof settlements)[0] | null>(null);
-  const [processors, setProcessors] = useState([
-    { name: "Stripe Payments", status: "Primary Active", color: "text-emerald-600" },
-    { name: "PayPal Express", status: "Failover Ready", color: "text-orange-600" }
-  ]);
-  const [configProcessor, setConfigProcessor] = useState<string | null>(null);
+  const [manageTarget, setManageTarget] = useState<Settlement | null>(null);
+  const [configProcessor, setConfigProcessor] = useState<Processor | null>(null);
   const [showAddGatewayModal, setShowAddGatewayModal] = useState(false);
   const [newGatewayName, setNewGatewayName] = useState("");
   const [baseCurrency, setBaseCurrency] = useState("GBP (£)");
@@ -39,29 +128,105 @@ export default function FinancialHubPage() {
   const [holdOnDispute, setHoldOnDispute] = useState(true);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  const stats = statsResource.data ?? {};
+  const settlements = useMemo(
+    () => (settlementsResource.data ?? []).map(mapSettlement),
+    [settlementsResource.data],
+  );
+  const processors = useMemo(
+    () => (gatewaysResource.data ?? []).map(mapProcessor),
+    [gatewaysResource.data],
+  );
+  const disputes = disputesResource.data ?? [];
+  const adminConfig = useMemo(
+    () => (configResource.data ?? []).find((item) => item.key === "default") ?? null,
+    [configResource.data],
+  );
+
+  useEffect(() => {
+    if (!adminConfig) return;
+    const source = adminConfig as Record<string, unknown>;
+    setBaseCurrency(readText(source, ["baseCurrency"], "GBP (£)"));
+    setSettlementCycle(readText(source, ["settlementCycle"], "T+7"));
+    setAutoSweep(source.autoSweep !== false);
+    setHoldOnDispute(source.holdOnDispute !== false);
+  }, [adminConfig]);
+
+  const escrowTotal = settlements
+    .filter((item) => item.status.toLowerCase().includes("escrow") || item.status.toLowerCase().includes("processing"))
+    .reduce((sum, item) => sum + Number(item.amount.replace(/[^\d.]/g, "")), 0);
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3500);
   };
 
+  const saveConfig = async (patch: Record<string, unknown>) => {
+    const payload = {
+      ...(adminConfig ? recordData(adminConfig) : {}),
+      baseCurrency,
+      settlementCycle,
+      autoSweep,
+      holdOnDispute,
+      ...patch,
+    };
+    try {
+      if (adminConfig) {
+        await configResource.update(adminConfig.id, payload);
+      } else {
+        await platformApi.create("admin_config", { key: "default", data: payload });
+        await configResource.reload();
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Configuration update failed");
+    }
+  };
+
   const handleDownloadReport = () => {
     const header = "Business ID,Business Name,Held Amount,Release Date,Status";
     const rows = settlements.map(
-      (s) => `"${s.id}","${s.name}","${s.amount}","${s.date}","${s.status}"`
+      (s) => `"${s.id}","${s.name}","${s.amount}","${s.date}","${s.status}"`,
     );
     const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "247GBS-Admin-Settlement-Report.csv";
-    a.click();
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "247GBS-Admin-Settlement-Report.csv";
+    link.click();
     URL.revokeObjectURL(url);
-    showToast("Settlement report CSV downloaded!");
+    showToast("Settlement report CSV downloaded");
   };
+
+  const updateSettlement = async (target: Settlement, status: string, message: string) => {
+    try {
+      const record = settlementsResource.data?.find((item) => item.id === target.recordId);
+      if (!record) return;
+      await settlementsResource.update(target.recordId, { ...recordData(record), status });
+      showToast(message);
+      setManageTarget(null);
+      setShowBulkReleaseModal(false);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Settlement update failed");
+    }
+  };
+
+  const handleAddGateway = async () => {
+    const name = newGatewayName.trim();
+    if (!name) return;
+    try {
+      await gatewaysResource.create({ name, status: "Standby Ready" });
+      setNewGatewayName("");
+      setShowAddGatewayModal(false);
+      showToast(`${name} added to gateway pool`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Gateway add failed");
+    }
+  };
+
+  const error = statsResource.error ?? disputesResource.error ?? settlementsResource.error ?? gatewaysResource.error ?? configResource.error;
 
   return (
     <div className="space-y-5 sm:space-y-6 max-w-7xl mx-auto">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
@@ -91,17 +256,16 @@ export default function FinancialHubPage() {
         </div>
       </div>
 
-      {/* Horizontal Scrollable Tabs */}
       <div className="flex gap-5 sm:gap-8 border-b border-slate-200 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
         {[
           { id: "overview", label: "Overview & Escrow", icon: <PieChart className="w-4 h-4" /> },
-          { id: "gateways", label: "Gateways & Currency", icon: <CreditCard className="w-4 h-4" /> }
+          { id: "gateways", label: "Gateways & Currency", icon: <CreditCard className="w-4 h-4" /> },
         ].map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`pb-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-all relative flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`pb-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-all relative flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === tab.id ? "text-orange-600" : "text-slate-400 hover:text-slate-900"
             }`}
           >
@@ -114,25 +278,27 @@ export default function FinancialHubPage() {
         ))}
       </div>
 
+      {error && <p className="text-xs font-bold text-red-600">{error}</p>}
+
       <div>
         {activeTab === "overview" && (
           <div className="space-y-5 sm:space-y-6">
-            {/* Revenue KPI Strip (Horizontal Scroll on Mobile with Peeping Card + Dot Slider) */}
             <div>
               <div className="flex md:grid md:grid-cols-3 gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
                 <div className="w-[52%] min-w-[172px] sm:w-[200px] md:w-auto shrink-0 snap-start bg-slate-900 rounded-2xl p-3.5 sm:p-5 text-white relative overflow-hidden shadow-md flex flex-col justify-between">
                   <div className="relative z-10">
                     <div className="flex items-center justify-between gap-1.5 mb-1">
-                      <p className="text-[10px] sm:text-xs font-bold uppercase text-slate-400 tracking-wider">
+                      <p className="text-[10px] sm:text-xs font-bold uppercase text-slate-400 tracking-wider whitespace-nowrap">
                         Total Volume
                       </p>
                       <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     </div>
-                    <h3 className="text-base sm:text-xl font-black leading-none">£4.85M</h3>
+                    <h3 className="text-base sm:text-xl font-black leading-none truncate">
+                      {formatCurrency(Number(stats.totalRevenue ?? 0))}
+                    </h3>
                   </div>
-                  <p className="mt-1.5 text-emerald-400 text-[10px] sm:text-xs font-semibold whitespace-nowrap flex items-center gap-1">
-                    <span>+18.2%</span>
-                    <span className="text-slate-400 font-normal">vs last month</span>
+                  <p className="mt-1.5 text-slate-400 text-[10px] sm:text-xs font-semibold whitespace-nowrap">
+                    {Number(stats.totalTransactions ?? 0)} transactions
                   </p>
                 </div>
 
@@ -144,10 +310,12 @@ export default function FinancialHubPage() {
                       </p>
                       <TrendingUp className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     </div>
-                    <h3 className="text-base sm:text-xl font-black text-slate-900 leading-none">£482,400</h3>
+                    <h3 className="text-base sm:text-xl font-black text-slate-900 leading-none truncate">
+                      {formatCurrency(Number(stats.commissionRevenue ?? 0))}
+                    </h3>
                   </div>
-                  <p className="mt-1.5 text-emerald-600 text-[10px] sm:text-xs font-semibold whitespace-nowrap">
-                    10% Avg Commission
+                  <p className="mt-1.5 text-slate-400 text-[10px] sm:text-xs font-semibold whitespace-nowrap">
+                    {formatCurrency(Number(stats.walletTurnover ?? 0))} wallet turnover
                   </p>
                 </div>
 
@@ -159,14 +327,15 @@ export default function FinancialHubPage() {
                       </p>
                       <Lock className="w-3.5 h-3.5 text-orange-600 shrink-0" />
                     </div>
-                    <h3 className="text-base sm:text-xl font-black text-orange-600 leading-none">£1.12M</h3>
+                    <h3 className="text-base sm:text-xl font-black text-orange-600 leading-none truncate">
+                      {formatCurrency(escrowTotal)}
+                    </h3>
                   </div>
                   <p className="mt-1.5 text-slate-400 text-[10px] sm:text-xs font-semibold whitespace-nowrap">
-                    Held for Settlement
+                    {settlements.length} settlement records
                   </p>
                 </div>
               </div>
-              {/* Mobile Slider Dots Indicator */}
               <div className="flex items-center justify-center gap-1.5 mt-2 md:hidden">
                 <span className="w-4 h-1 rounded-full bg-orange-600" />
                 <span className="w-1.5 h-1 rounded-full bg-slate-300" />
@@ -175,7 +344,6 @@ export default function FinancialHubPage() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 sm:gap-6">
-              {/* Escrow & Settlements (Desktop Table + Mobile Stacked Rows) */}
               <div className="lg:col-span-2 bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col">
                 <div className="p-4 sm:p-6 border-b border-slate-100 flex justify-between items-center">
                   <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight">
@@ -190,53 +358,30 @@ export default function FinancialHubPage() {
                   </button>
                 </div>
 
-                {/* Desktop Table */}
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-50/80 border-b border-slate-100">
-                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">
-                          Business
-                        </th>
-                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">
-                          Held Amount
-                        </th>
-                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">
-                          Release Date
-                        </th>
-                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">
-                          Status
-                        </th>
-                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest text-right">
-                          Action
-                        </th>
+                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">Business</th>
+                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">Held Amount</th>
+                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">Release Date</th>
+                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest">Status</th>
+                        <th className="px-6 py-3.5 text-[10px] font-black uppercase text-slate-400 tracking-widest text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {settlements.map((s) => (
-                        <tr key={s.id} className="hover:bg-slate-50/60 transition-colors">
+                        <tr key={s.recordId} className="hover:bg-slate-50/60 transition-colors">
                           <td className="px-6 py-4">
                             <p className="text-xs sm:text-sm font-bold text-slate-900">{s.name}</p>
-                            <p className="text-[10px] text-slate-400 font-bold uppercase">
-                              ID: {s.id}
-                            </p>
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">ID: {s.id}</p>
                           </td>
                           <td className="px-6 py-4">
-                            <span className="text-xs sm:text-sm font-black text-slate-900">
-                              {s.amount}
-                            </span>
+                            <span className="text-xs sm:text-sm font-black text-slate-900">{s.amount}</span>
                           </td>
                           <td className="px-6 py-4 text-xs font-bold text-slate-600">{s.date}</td>
                           <td className="px-6 py-4">
-                            <span
-                              className={`text-[11px] font-black uppercase tracking-wider ${
-                                s.status === "Processing"
-                                  ? "text-orange-600"
-                                  : s.status === "Disputed Hold"
-                                  ? "text-red-600"
-                                  : "text-blue-600"
-                              }`}
-                            >
+                            <span className="text-[11px] font-black uppercase tracking-wider text-blue-600 whitespace-nowrap shrink-0">
                               {s.status}
                             </span>
                           </td>
@@ -255,10 +400,9 @@ export default function FinancialHubPage() {
                   </table>
                 </div>
 
-                {/* Mobile Stacked Settlements */}
                 <div className="md:hidden divide-y divide-slate-100">
                   {settlements.map((s) => (
-                    <div key={s.id} className="p-4 space-y-2">
+                    <div key={s.recordId} className="p-4 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="font-extrabold text-sm text-slate-900">{s.name}</p>
@@ -269,15 +413,7 @@ export default function FinancialHubPage() {
                         <span className="text-sm font-black text-slate-900">{s.amount}</span>
                       </div>
                       <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                        <span
-                          className={`font-black uppercase text-[10px] tracking-wider ${
-                            s.status === "Processing"
-                              ? "text-orange-600"
-                              : s.status === "Disputed Hold"
-                              ? "text-red-600"
-                              : "text-blue-600"
-                          }`}
-                        >
+                        <span className="font-black uppercase text-[10px] tracking-wider text-blue-600 whitespace-nowrap shrink-0">
                           {s.status}
                         </span>
                         <button
@@ -291,47 +427,57 @@ export default function FinancialHubPage() {
                     </div>
                   ))}
                 </div>
+                {settlements.length === 0 && (
+                  <div className="py-10 px-4 text-center">
+                    <Wallet className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+                    <p className="text-sm font-bold text-slate-900">No settlements found</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {settlementsResource.loading
+                        ? "Loading settlement records..."
+                        : "Escrow holds and payout batches will appear here."}
+                    </p>
+                  </div>
+                )}
               </div>
 
-              {/* Chargeback & Gateway Failover (Colored Text, No Pills) */}
               <div className="space-y-5">
                 <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs p-4 sm:p-6 space-y-4">
                   <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
                     <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight">
                       Chargeback Monitor
                     </h3>
-                    <AlertTriangle className="w-4 h-4 text-emerald-600" />
+                    <AlertTriangle className="w-4 h-4 text-orange-600" />
                   </div>
                   <div className="flex items-baseline justify-between">
                     <div>
-                      <p className="text-2xl font-black text-slate-900">0.12%</p>
-                      <p className="text-[10px] text-emerald-600 font-bold uppercase">
-                        Well below 1.0% threshold
+                      <p className="text-2xl font-black text-slate-900">{disputes.length}</p>
+                      <p className="text-[10px] text-slate-400 font-bold uppercase">
+                        Open disputes
                       </p>
                     </div>
-                    <span className="text-emerald-600 text-[11px] font-black uppercase tracking-wider">
-                      Healthy
+                    <span className="text-slate-400 text-[11px] font-black uppercase tracking-wider whitespace-nowrap shrink-0">
+                      {formatCurrency(escrowTotal)}
                     </span>
                   </div>
                   <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
                     <div className="flex justify-between font-bold">
                       <span className="text-slate-500">Active Disputes</span>
-                      <span className="text-slate-900">14</span>
+                      <span className="text-slate-900">{disputes.length}</span>
                     </div>
                     <div className="flex justify-between font-bold">
                       <span className="text-slate-500">Potential Recovery</span>
-                      <span className="text-slate-900">£4,200.00</span>
+                      <span className="text-slate-900">{formatCurrency(escrowTotal)}</span>
                     </div>
                   </div>
                 </div>
 
-                <div className="bg-orange-50/90 rounded-2xl sm:rounded-3xl border border-orange-200/70 p-4 sm:p-6">
+                <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs p-4 sm:p-6">
                   <div className="flex items-center gap-2 mb-2">
                     <RefreshCw className="w-4 h-4 text-orange-600" />
-                    <h4 className="font-extrabold text-sm text-orange-950">Gateway Failover</h4>
+                    <h4 className="font-extrabold text-sm text-slate-900">Gateway Failover</h4>
                   </div>
-                  <p className="text-xs text-orange-800 leading-relaxed font-medium mb-4">
-                    Main Gateway (Stripe) is <strong>Healthy</strong>. Automatic failover to PayPal Express is on standby.
+                  <p className="text-xs text-slate-500 leading-relaxed font-medium mb-4">
+                    Configure payment gateway routing and automatic failover priorities.
                   </p>
                   <button
                     type="button"
@@ -346,7 +492,6 @@ export default function FinancialHubPage() {
           </div>
         )}
 
-        {/* GATEWAYS & CURRENCY TAB */}
         {activeTab === "gateways" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
             <div className="bg-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs">
@@ -361,18 +506,16 @@ export default function FinancialHubPage() {
 
               <div className="divide-y divide-slate-100">
                 {processors.map((proc) => (
-                  <div key={proc.name} className="flex items-center justify-between py-3.5">
+                  <div key={proc.recordId} className="flex items-center justify-between py-3.5">
                     <div>
-                      <h4 className="font-extrabold text-xs sm:text-sm text-slate-900">
-                        {proc.name}
-                      </h4>
-                      <p className={`text-[10px] ${proc.color} font-black uppercase tracking-wider`}>
+                      <h4 className="font-extrabold text-xs sm:text-sm text-slate-900">{proc.name}</h4>
+                      <p className={`text-[10px] ${proc.color} font-black uppercase tracking-wider whitespace-nowrap shrink-0`}>
                         {proc.status}
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setConfigProcessor(proc.name)}
+                      onClick={() => setConfigProcessor(proc)}
                       className="text-slate-400 hover:text-slate-900 p-1.5 cursor-pointer"
                       aria-label={`Configure ${proc.name}`}
                     >
@@ -405,13 +548,13 @@ export default function FinancialHubPage() {
                     value={baseCurrency}
                     onChange={(e) => {
                       setBaseCurrency(e.target.value);
-                      showToast(`Base currency updated to ${e.target.value}.`);
+                      void saveConfig({ baseCurrency: e.target.value });
                     }}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 outline-none"
                   >
-                    <option>GBP (£)</option>
-                    <option>USD ($)</option>
-                    <option>EUR (€)</option>
+                    <option value="GBP (£)">GBP (£)</option>
+                    <option value="USD ($)">USD ($)</option>
+                    <option value="EUR (€)">EUR (€)</option>
                   </select>
                 </div>
 
@@ -426,7 +569,7 @@ export default function FinancialHubPage() {
                         type="button"
                         onClick={() => {
                           setSettlementCycle(cycle);
-                          showToast(`Settlement cycle set to ${cycle}.`);
+                          void saveConfig({ settlementCycle: cycle });
                         }}
                         className={`py-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
                           cycle === settlementCycle
@@ -453,10 +596,8 @@ export default function FinancialHubPage() {
                       role="switch"
                       aria-checked={autoSweep}
                       onClick={() => {
-                        setAutoSweep((prev) => {
-                          showToast(`Auto-Sweep to Bank ${!prev ? "enabled" : "disabled"}.`);
-                          return !prev;
-                        });
+                        setAutoSweep(!autoSweep);
+                        void saveConfig({ autoSweep: !autoSweep });
                       }}
                       className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer ${
                         autoSweep ? "bg-emerald-500" : "bg-slate-600"
@@ -476,10 +617,8 @@ export default function FinancialHubPage() {
                       role="switch"
                       aria-checked={holdOnDispute}
                       onClick={() => {
-                        setHoldOnDispute((prev) => {
-                          showToast(`Hold Funds on Dispute ${!prev ? "enabled" : "disabled"}.`);
-                          return !prev;
-                        });
+                        setHoldOnDispute(!holdOnDispute);
+                        void saveConfig({ holdOnDispute: !holdOnDispute });
                       }}
                       className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer ${
                         holdOnDispute ? "bg-emerald-500" : "bg-slate-600"
@@ -499,14 +638,12 @@ export default function FinancialHubPage() {
         )}
       </div>
 
-      {/* Toast Notification */}
       {toastMsg && (
         <div className="fixed top-6 right-4 sm:right-8 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold">
           {toastMsg}
         </div>
       )}
 
-      {/* Bulk Release Confirmation Modal */}
       {showBulkReleaseModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-sm border border-slate-200 shadow-2xl p-5 space-y-4">
@@ -515,19 +652,27 @@ export default function FinancialHubPage() {
               Release all eligible settlements currently in escrow to exhibitor accounts? Disputed holds will remain protected.
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button type="button" onClick={() => setShowBulkReleaseModal(false)} className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setShowBulkReleaseModal(false)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setSettlements((prev) =>
-                    prev.map((s) => (s.status === "In Escrow" ? { ...s, status: "Processing" } : s))
+                  const queue = settlements.filter((s) => s.status.toLowerCase().includes("escrow"));
+                  if (queue.length === 0) {
+                    setShowBulkReleaseModal(false);
+                    showToast("No escrow settlements eligible for release");
+                    return;
+                  }
+                  void Promise.all(
+                    queue.map((s) => updateSettlement(s, "Processing", `${queue.length} settlements queued for payout`)),
                   );
-                  setShowBulkReleaseModal(false);
-                  showToast("Eligible escrow funds queued for payout release!");
                 }}
-                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
+                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
               >
                 Release Funds
               </button>
@@ -536,13 +681,16 @@ export default function FinancialHubPage() {
         </div>
       )}
 
-      {/* Manage Settlement Modal */}
       {manageTarget && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-sm border border-slate-200 shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-slate-900">Manage Settlement</h3>
-              <button type="button" onClick={() => setManageTarget(null)} className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => setManageTarget(null)}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -553,27 +701,15 @@ export default function FinancialHubPage() {
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => {
-                  setSettlements((prev) =>
-                    prev.map((s) => (s.id === manageTarget.id ? { ...s, status: "Disputed Hold" } : s))
-                  );
-                  showToast(`${manageTarget.name} placed on hold.`);
-                  setManageTarget(null);
-                }}
-                className="px-3.5 py-2 rounded-xl border border-red-200 text-red-600 text-xs font-bold hover:bg-red-50"
+                onClick={() => void updateSettlement(manageTarget, "Disputed Hold", `${manageTarget.name} placed on hold`)}
+                className="px-3.5 py-2 rounded-xl border border-red-200 text-red-600 text-xs font-bold hover:bg-red-50 cursor-pointer"
               >
                 Place Hold
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setSettlements((prev) =>
-                    prev.map((s) => (s.id === manageTarget.id ? { ...s, status: "Processing" } : s))
-                  );
-                  showToast(`${manageTarget.amount} released for ${manageTarget.name}!`);
-                  setManageTarget(null);
-                }}
-                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
+                onClick={() => void updateSettlement(manageTarget, "Processing", `${manageTarget.amount} released for ${manageTarget.name}`)}
+                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
               >
                 Release Now
               </button>
@@ -582,30 +718,45 @@ export default function FinancialHubPage() {
         </div>
       )}
 
-      {/* Configure Gateway Modal */}
       {configProcessor && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-sm border border-slate-200 shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-extrabold text-slate-900">Configure {configProcessor}</h3>
-              <button type="button" onClick={() => setConfigProcessor(null)} className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center">
+              <h3 className="text-sm font-extrabold text-slate-900">Configure {configProcessor.name}</h3>
+              <button
+                type="button"
+                onClick={() => setConfigProcessor(null)}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs text-slate-600">
-              Routing priority and webhook signature verification for <strong className="text-slate-900">{configProcessor}</strong> are active and synchronized with CHS.
+              Routing priority and webhook signature verification for{" "}
+              <strong className="text-slate-900">{configProcessor.name}</strong> are stored in the gateway registry.
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button type="button" onClick={() => setConfigProcessor(null)} className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">
+              <button
+                type="button"
+                onClick={() => setConfigProcessor(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 cursor-pointer"
+              >
                 Close
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  showToast(`${configProcessor} configuration saved.`);
-                  setConfigProcessor(null);
+                onClick={async () => {
+                  const record = gatewaysResource.data?.find((item) => item.id === configProcessor.recordId);
+                  if (!record) return;
+                  try {
+                    await gatewaysResource.update(record.id, { ...recordData(record), status: "Primary Active" });
+                    showToast(`${configProcessor.name} configuration saved`);
+                    setConfigProcessor(null);
+                  } catch (error) {
+                    showToast(error instanceof Error ? error.message : "Gateway update failed");
+                  }
                 }}
-                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
+                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
               >
                 Save
               </button>
@@ -614,13 +765,16 @@ export default function FinancialHubPage() {
         </div>
       )}
 
-      {/* Add Payment Gateway Modal */}
       {showAddGatewayModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-sm border border-slate-200 shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-slate-900">Add Payment Gateway</h3>
-              <button type="button" onClick={() => setShowAddGatewayModal(false)} className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAddGatewayModal(false)}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -632,22 +786,17 @@ export default function FinancialHubPage() {
               className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-orange-500"
             />
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button type="button" onClick={() => setShowAddGatewayModal(false)} className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">
+              <button
+                type="button"
+                onClick={() => setShowAddGatewayModal(false)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 cursor-pointer"
+              >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (!newGatewayName.trim()) return;
-                  setProcessors((prev) => [
-                    ...prev,
-                    { name: newGatewayName.trim(), status: "Standby Ready", color: "text-blue-600" }
-                  ]);
-                  showToast(`${newGatewayName.trim()} added to gateway pool!`);
-                  setNewGatewayName("");
-                  setShowAddGatewayModal(false);
-                }}
-                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
+                onClick={() => void handleAddGateway()}
+                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
               >
                 Add Gateway
               </button>

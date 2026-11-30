@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Settings,
   Ticket,
@@ -13,18 +13,17 @@ import {
   Trash2,
   CheckCircle2,
   X,
-  Loader2,
   Info,
   ChevronDown,
   Share2,
   Gift,
-  Layers,
   Globe,
   FileText,
   Edit3
 } from "lucide-react";
 import Modal from "@/app/component/Modal";
-import Tooltip from "@/app/component/Tooltip";
+import { platformApi, type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 
 type PolicyCategory = "terms" | "exhibitor" | "gdpr";
 
@@ -38,56 +37,89 @@ interface PolicyDocument {
   content: string;
 }
 
-const POLICY_STORAGE_KEY = "expo_governance_policies_v1";
+interface Partner {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+}
 
-const DEFAULT_POLICIES: PolicyDocument[] = [
-  {
-    id: "pol-terms-1",
-    category: "terms",
-    title: "247GBS Digital Expo Platform Terms of Service",
-    version: "v2.4",
-    status: "Published",
-    updatedAt: "Nov 21, 2026",
-    content:
-      "By accessing 247GBS Digital Expo, purchasing event passes, or participating in virtual trade halls, attendees and exhibitors agree to abide by Central Hub Solution (CHS) conduct, ticketing caps, and MCOM Ecosystem transaction policies."
-  },
-  {
-    id: "pol-exhibitor-1",
-    category: "exhibitor",
-    title: "Exhibitor Booth & Marketplace SLA Agreement",
-    version: "v1.9",
-    status: "Published",
-    updatedAt: "Nov 20, 2026",
-    content:
-      "Verified exhibitors must maintain accurate MCOM Mall product listings, honour Super Admin ticket price caps, respond to live visitor inquiries within 24 hours, and fulfil all purchased digital/physical goods per MCOM fulfilment standards."
-  },
-  {
-    id: "pol-gdpr-1",
-    category: "gdpr",
-    title: "UK GDPR & Data Protection Compliance Policy",
-    version: "v3.1",
-    status: "Published",
-    updatedAt: "Nov 19, 2026",
-    content:
-      "247GBS Digital Expo processes attendee and business identity data under UK GDPR and CHS governance protocols. Users retain full rights to access, export, rectify, or request erasure of personal data via their Account Settings."
+interface ConfigForm {
+  refundWindow: string;
+  ticketValidityDays: string;
+  pointsPerPound: string;
+  redemptionRate: string;
+  enforceMfa: boolean;
+  geoFencing: boolean;
+  commission: string;
+  partnerShare: string;
+  vatRate: string;
+  rateLimit: string;
+  publicApiKey: string;
+  allowChsWebhooks: boolean;
+  sandboxMode: boolean;
+}
+
+const META_KEYS = new Set([
+  "id",
+  "kind",
+  "key",
+  "ownerId",
+  "status",
+  "createdAt",
+  "updatedAt",
+]);
+
+function recordData(record: PlatformItem): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !META_KEYS.has(key)),
+  );
+}
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
   }
-];
+  return fallback;
+}
+
+function mapPolicy(record: PlatformItem): PolicyDocument {
+  const source = record as Record<string, unknown>;
+  const status = readText(source, ["status"], record.status);
+  return {
+    id: record.id,
+    category: readText(source, ["category"], "terms") as PolicyCategory,
+    title: readText(source, ["title"], record.key ?? "Policy document"),
+    version: readText(source, ["version"], "—"),
+    status: status === "Draft" ? "Draft" : "Published",
+    updatedAt: readText(source, ["updatedAt"], "—"),
+    content: readText(source, ["content", "body"], ""),
+  };
+}
+
+function mapPartner(record: PlatformItem): Partner {
+  const source = record as Record<string, unknown>;
+  return {
+    id: record.id,
+    name: readText(source, ["name"], record.key ?? "Partner"),
+    type: readText(source, ["type", "scope"], "Integration"),
+    status: readText(source, ["status"], record.status),
+  };
+}
 
 export default function GovernancePage() {
-  const [activeTab, setActiveTab] = useState("parameters");
-  const [isSaving, setIsSaving] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [allowChsWebhooks, setAllowChsWebhooks] = useState(true);
-  const [sandboxMode, setSandboxMode] = useState(false);
-  const [enforceMfa, setEnforceMfa] = useState(true);
-  const [geoFencing, setGeoFencing] = useState(false);
-  const [publicApiKey, setPublicApiKey] = useState("pk_live_51Msz...234xS");
-  const [showRegenModal, setShowRegenModal] = useState(false);
-  const [configPartner, setConfigPartner] = useState<{ name: string; type: string; status: string } | null>(null);
+  const policyResource = usePlatformResource<PlatformItem>("governance_policy");
+  const configResource = usePlatformResource<PlatformItem>("admin_config");
+  const partnerResource = usePlatformResource<PlatformItem>("ecosystem_partner");
 
-  // SLA & Policies document management state
+  const [activeTab, setActiveTab] = useState("parameters");
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [showRegenModal, setShowRegenModal] = useState(false);
+  const [configPartner, setConfigPartner] = useState<Partner | null>(null);
+
   const [policySubTab, setPolicySubTab] = useState<PolicyCategory>("terms");
-  const [policies, setPolicies] = useState<PolicyDocument[]>(DEFAULT_POLICIES);
   const [editingPolicy, setEditingPolicy] = useState<PolicyDocument | null>(null);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
   const [policyToDelete, setPolicyToDelete] = useState<PolicyDocument | null>(null);
@@ -98,26 +130,93 @@ export default function GovernancePage() {
     content: string;
   }>({ title: "", version: "v1.0", status: "Published", content: "" });
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(POLICY_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as PolicyDocument[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setPolicies(parsed);
-        }
-      }
-    } catch {
-      // keep defaults
-    }
-  }, []);
+  const [form, setForm] = useState<ConfigForm>({
+    refundWindow: "",
+    ticketValidityDays: "",
+    pointsPerPound: "",
+    redemptionRate: "",
+    enforceMfa: false,
+    geoFencing: false,
+    commission: "",
+    partnerShare: "",
+    vatRate: "",
+    rateLimit: "",
+    publicApiKey: "",
+    allowChsWebhooks: false,
+    sandboxMode: false,
+  });
 
-  const persistPolicies = (next: PolicyDocument[]) => {
-    setPolicies(next);
+  const policies = useMemo(
+    () => (policyResource.data ?? []).map(mapPolicy),
+    [policyResource.data],
+  );
+  const partners = useMemo(
+    () => (partnerResource.data ?? []).map(mapPartner),
+    [partnerResource.data],
+  );
+  const adminConfig = useMemo(
+    () => (configResource.data ?? []).find((item) => item.key === "default") ?? null,
+    [configResource.data],
+  );
+
+  useEffect(() => {
+    if (!adminConfig) return;
+    const source = adminConfig as Record<string, unknown>;
+    setForm({
+      refundWindow: readText(source, ["refundWindowHours", "refundWindow"]),
+      ticketValidityDays: readText(source, ["ticketValidityDays"]),
+      pointsPerPound: readText(source, ["pointsPerPound"]),
+      redemptionRate: readText(source, ["redemptionRate"]),
+      enforceMfa: source.enforceMfa === true || source.mfaEnforced === true,
+      geoFencing: source.geoFencing === true,
+      commission: readText(source, ["commission", "platformCommission"]),
+      partnerShare: readText(source, ["partnerShare"]),
+      vatRate: readText(source, ["vatRate", "globalVatRate"]),
+      rateLimit: readText(source, ["rateLimit", "globalRateLimit"]),
+      publicApiKey: readText(source, ["publicApiKey"]),
+      allowChsWebhooks: source.allowChsWebhooks === true,
+      sandboxMode: source.sandboxMode === true,
+    });
+  }, [adminConfig]);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  const patchForm = (patch: Partial<ConfigForm>) => {
+    setForm((prev) => ({ ...prev, ...patch }));
+  };
+
+  const configPayload = (next: ConfigForm) => ({
+    ...(adminConfig ? recordData(adminConfig) : {}),
+    refundWindowHours: next.refundWindow,
+    ticketValidityDays: next.ticketValidityDays,
+    pointsPerPound: next.pointsPerPound,
+    redemptionRate: next.redemptionRate,
+    enforceMfa: next.enforceMfa,
+    geoFencing: next.geoFencing,
+    commission: next.commission,
+    partnerShare: next.partnerShare,
+    vatRate: next.vatRate,
+    rateLimit: next.rateLimit,
+    publicApiKey: next.publicApiKey,
+    allowChsWebhooks: next.allowChsWebhooks,
+    sandboxMode: next.sandboxMode,
+  });
+
+  const saveConfig = async (overrides: Partial<ConfigForm> = {}) => {
+    const next = { ...form, ...overrides };
+    patchForm(overrides);
     try {
-      localStorage.setItem(POLICY_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
+      if (adminConfig) {
+        await configResource.update(adminConfig.id, configPayload(next));
+      } else {
+        await platformApi.create("admin_config", { key: "default", data: configPayload(next) });
+        await configResource.reload();
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Configuration update failed");
     }
   };
 
@@ -133,67 +232,73 @@ export default function GovernancePage() {
       title: doc.title,
       version: doc.version,
       status: doc.status,
-      content: doc.content
+      content: doc.content,
     });
     setShowPolicyModal(true);
   };
 
-  const handleSavePolicy = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSavePolicy = async (event: React.FormEvent) => {
+    event.preventDefault();
     if (!policyForm.title.trim() || !policyForm.content.trim()) return;
-    const today = new Date().toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric"
-    });
-    if (editingPolicy) {
-      const next = policies.map((p) =>
-        p.id === editingPolicy.id
-          ? {
-              ...p,
-              title: policyForm.title.trim(),
-              version: policyForm.version.trim() || "v1.0",
-              status: policyForm.status,
-              content: policyForm.content.trim(),
-              updatedAt: today
-            }
-          : p
-      );
-      persistPolicies(next);
-      showToast("Policy document updated.");
-    } else {
-      const created: PolicyDocument = {
-        id: `pol-${policySubTab}-${Date.now()}`,
-        category: policySubTab,
-        title: policyForm.title.trim(),
-        version: policyForm.version.trim() || "v1.0",
-        status: policyForm.status,
-        content: policyForm.content.trim(),
-        updatedAt: today
-      };
-      persistPolicies([created, ...policies]);
-      showToast("Policy document created.");
+    const payload = {
+      category: policySubTab,
+      title: policyForm.title.trim(),
+      version: policyForm.version.trim() || "v1.0",
+      status: policyForm.status,
+      content: policyForm.content.trim(),
+      updatedAt: new Date().toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      }),
+    };
+    try {
+      if (editingPolicy) {
+        const record = policyResource.data?.find((item) => item.id === editingPolicy.id);
+        if (!record) return;
+        await policyResource.update(editingPolicy.id, { ...recordData(record), ...payload });
+      } else {
+        await platformApi.create("governance_policy", {
+          key: `${policySubTab}-${Date.now()}`,
+          data: payload,
+        });
+        await policyResource.reload();
+      }
+      setShowPolicyModal(false);
+      setEditingPolicy(null);
+      showToast(editingPolicy ? "Policy document updated" : "Policy document created");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Policy save failed");
     }
-    setShowPolicyModal(false);
-    setEditingPolicy(null);
   };
 
-  const handleDeletePolicy = () => {
+  const handleDeletePolicy = async () => {
     if (!policyToDelete) return;
-    const next = policies.filter((p) => p.id !== policyToDelete.id);
-    persistPolicies(next);
-    setPolicyToDelete(null);
-    showToast("Policy document deleted.");
+    try {
+      await policyResource.remove(policyToDelete.id);
+      setPolicyToDelete(null);
+      showToast("Policy document deleted");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Policy delete failed");
+    }
   };
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+  const regenerateApiKey = async () => {
+    const key = `gbs_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+    await saveConfig({ publicApiKey: key });
+    setShowRegenModal(false);
+    showToast("Public API key regenerated");
   };
+
+  const error = policyResource.error ?? configResource.error ?? partnerResource.error;
+  const subTabs = [
+    { id: "terms" as const, label: "Terms Documents" },
+    { id: "exhibitor" as const, label: "Exhibitor Documents" },
+    { id: "gdpr" as const, label: "GDPR Documents" },
+  ];
 
   return (
     <div className="space-y-5 sm:space-y-6 max-w-7xl mx-auto relative">
-      {/* Toast Notification — Smooth Slide-in with framer-motion */}
       <AnimatePresence>
         {toastMessage && (
           <motion.div
@@ -218,19 +323,18 @@ export default function GovernancePage() {
         )}
       </AnimatePresence>
 
-      {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
             Platform Governance
           </h1>
           <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
-            Configure global platform rules, ticket pricing templates, and ecosystem integrations.
+            Configure global platform rules, policy documents, and ecosystem integrations.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => showToast("Governance parameters saved successfully")}
+          onClick={() => void saveConfig()}
           className="inline-flex items-center gap-1.5 bg-orange-600 text-white px-3.5 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs hover:bg-orange-700 shadow-xs transition-all shrink-0 cursor-pointer"
         >
           <Save className="w-3.5 h-3.5" />
@@ -238,13 +342,12 @@ export default function GovernancePage() {
         </button>
       </div>
 
-      {/* Horizontal Scrollable Tabs */}
       <div className="flex gap-4 sm:gap-7 border-b border-slate-200 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
         {[
           { id: "parameters", label: "System Parameters", icon: <Settings className="w-4 h-4" /> },
           { id: "financial", label: "Commission & Tax", icon: <Percent className="w-4 h-4" /> },
           { id: "ecosystem", label: "Ecosystem & API", icon: <Share2 className="w-4 h-4" /> },
-          { id: "policies", label: "SLA & Policies", icon: <ShieldAlert className="w-4 h-4" /> }
+          { id: "policies", label: "SLA & Policies", icon: <ShieldAlert className="w-4 h-4" /> },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -263,8 +366,9 @@ export default function GovernancePage() {
         ))}
       </div>
 
+      {error && <p className="text-xs font-bold text-red-600">{error}</p>}
+
       <div>
-        {/* SYSTEM PARAMETERS (Flattened, No Nested Double Boxes) */}
         {activeTab === "parameters" && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
             <div className="bg-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs space-y-4">
@@ -278,7 +382,8 @@ export default function GovernancePage() {
                   </label>
                   <input
                     type="number"
-                    defaultValue={48}
+                    value={form.refundWindow}
+                    onChange={(e) => patchForm({ refundWindow: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                 </div>
@@ -288,7 +393,8 @@ export default function GovernancePage() {
                   </label>
                   <input
                     type="number"
-                    defaultValue={30}
+                    value={form.ticketValidityDays}
+                    onChange={(e) => patchForm({ ticketValidityDays: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                 </div>
@@ -306,7 +412,8 @@ export default function GovernancePage() {
                   </label>
                   <input
                     type="number"
-                    defaultValue={10}
+                    value={form.pointsPerPound}
+                    onChange={(e) => patchForm({ pointsPerPound: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                 </div>
@@ -316,7 +423,8 @@ export default function GovernancePage() {
                   </label>
                   <input
                     type="number"
-                    defaultValue={100}
+                    value={form.redemptionRate}
+                    onChange={(e) => patchForm({ redemptionRate: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                 </div>
@@ -330,9 +438,7 @@ export default function GovernancePage() {
               <div className="divide-y divide-slate-100">
                 <div className="flex items-center justify-between py-3.5">
                   <div>
-                    <p className="text-xs sm:text-sm font-bold text-slate-900">
-                      Enforce MFA for Admins
-                    </p>
+                    <p className="text-xs sm:text-sm font-bold text-slate-900">Enforce MFA for Admins</p>
                     <p className="text-[11px] text-slate-500">
                       Require multi-factor authentication for all administrative roles
                     </p>
@@ -340,29 +446,22 @@ export default function GovernancePage() {
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={enforceMfa}
-                    onClick={() => {
-                      setEnforceMfa((prev) => {
-                        showToast(`Admin MFA enforcement ${!prev ? "enabled" : "disabled"}.`);
-                        return !prev;
-                      });
-                    }}
+                    aria-checked={form.enforceMfa}
+                    onClick={() => void saveConfig({ enforceMfa: !form.enforceMfa })}
                     className={`w-11 h-6 rounded-full relative cursor-pointer shrink-0 transition-colors ${
-                      enforceMfa ? "bg-orange-600" : "bg-slate-200"
+                      form.enforceMfa ? "bg-orange-600" : "bg-slate-200"
                     }`}
                   >
                     <div
                       className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow-xs transition-all ${
-                        enforceMfa ? "right-1" : "left-1"
+                        form.enforceMfa ? "right-1" : "left-1"
                       }`}
                     />
                   </button>
                 </div>
                 <div className="flex items-center justify-between pt-3.5">
                   <div>
-                    <p className="text-xs sm:text-sm font-bold text-slate-900">
-                      Geo-Fencing Validation
-                    </p>
+                    <p className="text-xs sm:text-sm font-bold text-slate-900">Geo-Fencing Validation</p>
                     <p className="text-[11px] text-slate-500">
                       Restrict live verification terminals by authorized IP location
                     </p>
@@ -370,20 +469,15 @@ export default function GovernancePage() {
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={geoFencing}
-                    onClick={() => {
-                      setGeoFencing((prev) => {
-                        showToast(`Geo-Fencing Validation ${!prev ? "enabled" : "disabled"}.`);
-                        return !prev;
-                      });
-                    }}
+                    aria-checked={form.geoFencing}
+                    onClick={() => void saveConfig({ geoFencing: !form.geoFencing })}
                     className={`w-11 h-6 rounded-full relative cursor-pointer shrink-0 transition-colors ${
-                      geoFencing ? "bg-orange-600" : "bg-slate-200"
+                      form.geoFencing ? "bg-orange-600" : "bg-slate-200"
                     }`}
                   >
                     <div
                       className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow-xs transition-all ${
-                        geoFencing ? "right-1" : "left-1"
+                        form.geoFencing ? "right-1" : "left-1"
                       }`}
                     />
                   </button>
@@ -393,7 +487,6 @@ export default function GovernancePage() {
           </div>
         )}
 
-        {/* FINANCIAL */}
         {activeTab === "financial" && (
           <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs p-4 sm:p-6 space-y-5">
             <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight pb-3 border-b border-slate-100">
@@ -407,7 +500,8 @@ export default function GovernancePage() {
                 <div className="relative">
                   <input
                     type="number"
-                    defaultValue={10}
+                    value={form.commission}
+                    onChange={(e) => patchForm({ commission: e.target.value })}
                     className="w-full pl-3.5 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                   <Percent className="absolute right-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
@@ -420,7 +514,8 @@ export default function GovernancePage() {
                 <div className="relative">
                   <input
                     type="number"
-                    defaultValue={5}
+                    value={form.partnerShare}
+                    onChange={(e) => patchForm({ partnerShare: e.target.value })}
                     className="w-full pl-3.5 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                   <Percent className="absolute right-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
@@ -433,7 +528,8 @@ export default function GovernancePage() {
                 <div className="relative">
                   <input
                     type="number"
-                    defaultValue={20}
+                    value={form.vatRate}
+                    onChange={(e) => patchForm({ vatRate: e.target.value })}
                     className="w-full pl-3.5 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:border-orange-500 outline-none"
                   />
                   <Percent className="absolute right-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
@@ -442,15 +538,14 @@ export default function GovernancePage() {
             </div>
 
             <div className="pt-4 border-t border-slate-100 flex items-start gap-3 text-xs">
-              <ShieldAlert className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+              <Info className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
               <p className="text-slate-600 leading-relaxed font-medium">
-                <strong className="text-slate-900">Impact Notice:</strong> Changing commission rates applies to all new transactions immediately. Payouts for held escrow funds use the rate active at the time of sale.
+                Changes apply to new transactions immediately. Payouts for held escrow funds use the rate active at the time of sale.
               </p>
             </div>
           </div>
         )}
 
-        {/* ECOSYSTEM & API (Flattened Rows, No Nested Double Boxes) */}
         {activeTab === "ecosystem" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs">
@@ -458,13 +553,8 @@ export default function GovernancePage() {
                 <Globe className="w-4 h-4 text-orange-600" /> Ecosystem & Central Solution Sync
               </h3>
               <div className="divide-y divide-slate-100">
-                {[
-                  { name: "Central Hub Solution (CHS)", type: "Identity & KYB Sync", status: "Active" },
-                  { name: "MCOM Mall", type: "Product Auto-Import", status: "Active" },
-                  { name: "MCOM Rewards", type: "Loyalty & Pass Sync", status: "Active" },
-                  { name: "Stripe Connect", type: "Escrow & Payouts", status: "Active" }
-                ].map((partner, i) => (
-                  <div key={i} className="flex items-center justify-between py-3">
+                {partners.map((partner) => (
+                  <div key={partner.id} className="flex items-center justify-between py-3">
                     <div className="min-w-0">
                       <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
                         {partner.name}
@@ -472,7 +562,7 @@ export default function GovernancePage() {
                       <p className="text-[11px] text-slate-500 truncate">{partner.type}</p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-600">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-600 whitespace-nowrap shrink-0">
                         {partner.status}
                       </span>
                       <button
@@ -486,6 +576,9 @@ export default function GovernancePage() {
                     </div>
                   </div>
                 ))}
+                {partners.length === 0 && (
+                  <p className="py-4 text-xs text-slate-500">No ecosystem integrations stored.</p>
+                )}
               </div>
             </div>
 
@@ -499,7 +592,8 @@ export default function GovernancePage() {
                 </label>
                 <input
                   type="number"
-                  defaultValue={5000}
+                  value={form.rateLimit}
+                  onChange={(e) => patchForm({ rateLimit: e.target.value })}
                   className="w-full px-3.5 py-2.5 bg-white/10 border border-white/10 rounded-xl text-white text-sm font-mono focus:border-orange-500 outline-none"
                 />
               </div>
@@ -515,7 +609,7 @@ export default function GovernancePage() {
                   </button>
                 </div>
                 <div className="font-mono text-xs text-slate-400 break-all">
-                  {publicApiKey}
+                  {form.publicApiKey || "Not configured"}
                 </div>
               </div>
               <div className="space-y-3 text-xs">
@@ -524,21 +618,15 @@ export default function GovernancePage() {
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={allowChsWebhooks}
-                    onClick={() => {
-                      setAllowChsWebhooks((prev) => {
-                        const next = !prev;
-                        showToast(`CHS Webhooks ${next ? "enabled" : "disabled"}.`);
-                        return next;
-                      });
-                    }}
+                    aria-checked={form.allowChsWebhooks}
+                    onClick={() => void saveConfig({ allowChsWebhooks: !form.allowChsWebhooks })}
                     className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer ${
-                      allowChsWebhooks ? "bg-emerald-500" : "bg-slate-600"
+                      form.allowChsWebhooks ? "bg-emerald-500" : "bg-slate-600"
                     }`}
                   >
                     <div
                       className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${
-                        allowChsWebhooks ? "right-1" : "left-1"
+                        form.allowChsWebhooks ? "right-1" : "left-1"
                       }`}
                     />
                   </button>
@@ -548,21 +636,15 @@ export default function GovernancePage() {
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={sandboxMode}
-                    onClick={() => {
-                      setSandboxMode((prev) => {
-                        const next = !prev;
-                        showToast(`Sandbox Mode ${next ? "activated" : "deactivated"}.`);
-                        return next;
-                      });
-                    }}
+                    aria-checked={form.sandboxMode}
+                    onClick={() => void saveConfig({ sandboxMode: !form.sandboxMode })}
                     className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer ${
-                      sandboxMode ? "bg-orange-500" : "bg-slate-600"
+                      form.sandboxMode ? "bg-orange-500" : "bg-slate-600"
                     }`}
                   >
                     <div
                       className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${
-                        sandboxMode ? "right-1" : "left-1"
+                        form.sandboxMode ? "right-1" : "left-1"
                       }`}
                     />
                   </button>
@@ -572,10 +654,8 @@ export default function GovernancePage() {
           </div>
         )}
 
-        {/* POLICIES */}
         {activeTab === "policies" && (
           <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            {/* Header + Sub-Tabs */}
             <div className="p-4 sm:p-6 border-b border-slate-100 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -596,15 +676,8 @@ export default function GovernancePage() {
                 </button>
               </div>
 
-              {/* 3 Dedicated Document Tabs: Terms / Exhibitor / GDPR */}
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-0.5">
-                {(
-                  [
-                    { id: "terms", label: "Terms Documents" },
-                    { id: "exhibitor", label: "Exhibitor Documents" },
-                    { id: "gdpr", label: "GDPR Documents" }
-                  ] as const
-                ).map((sub) => {
+                {subTabs.map((sub) => {
                   const count = policies.filter((p) => p.category === sub.id).length;
                   const active = policySubTab === sub.id;
                   return (
@@ -621,7 +694,7 @@ export default function GovernancePage() {
                       <FileText className="w-3.5 h-3.5 shrink-0" />
                       <span>{sub.label}</span>
                       <span
-                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap shrink-0 ${
                           active ? "bg-white/20 text-white" : "bg-white text-slate-600 border border-slate-200"
                         }`}
                       >
@@ -633,7 +706,6 @@ export default function GovernancePage() {
               </div>
             </div>
 
-            {/* Document List for Active Tab */}
             <div className="p-4 sm:p-6">
               {policies.filter((p) => p.category === policySubTab).length > 0 ? (
                 <div className="space-y-3">
@@ -647,7 +719,7 @@ export default function GovernancePage() {
                         <div className="space-y-1.5 min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span
-                              className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                              className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${
                                 doc.status === "Published"
                                   ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                   : "bg-amber-50 text-amber-700 border-amber-200"
@@ -655,19 +727,15 @@ export default function GovernancePage() {
                             >
                               {doc.status}
                             </span>
-                            <span className="text-[10px] font-bold text-slate-500 font-mono bg-slate-100 px-2 py-0.5 rounded-md">
+                            <span className="text-[10px] font-bold text-slate-500 font-mono bg-slate-100 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
                               {doc.version}
                             </span>
-                            <span className="text-[10px] font-medium text-slate-400">
+                            <span className="text-[10px] font-medium text-slate-400 whitespace-nowrap shrink-0">
                               Updated {doc.updatedAt}
                             </span>
                           </div>
-                          <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">
-                            {doc.title}
-                          </h4>
-                          <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
-                            {doc.content}
-                          </p>
+                          <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">{doc.title}</h4>
+                          <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">{doc.content}</p>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
@@ -717,7 +785,6 @@ export default function GovernancePage() {
         )}
       </div>
 
-      {/* Create / Edit Policy Document Modal */}
       <Modal
         isOpen={showPolicyModal}
         onClose={() => setShowPolicyModal(false)}
@@ -725,10 +792,10 @@ export default function GovernancePage() {
           editingPolicy
             ? "Edit Policy Document"
             : policySubTab === "terms"
-            ? "New Terms Document"
-            : policySubTab === "exhibitor"
-            ? "New Exhibitor Document"
-            : "New GDPR Document"
+              ? "New Terms Document"
+              : policySubTab === "exhibitor"
+                ? "New Exhibitor Document"
+                : "New GDPR Document"
         }
       >
         <form onSubmit={handleSavePolicy} className="space-y-3.5">
@@ -760,7 +827,6 @@ export default function GovernancePage() {
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-orange-500"
               />
             </div>
-
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                 Status
@@ -770,7 +836,7 @@ export default function GovernancePage() {
                 onChange={(e) =>
                   setPolicyForm({
                     ...policyForm,
-                    status: e.target.value as "Published" | "Draft"
+                    status: e.target.value as "Published" | "Draft",
                   })
                 }
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 bg-white focus:outline-none focus:border-orange-500"
@@ -813,7 +879,6 @@ export default function GovernancePage() {
         </form>
       </Modal>
 
-      {/* Delete Policy Confirmation Modal */}
       <Modal
         isOpen={Boolean(policyToDelete)}
         onClose={() => setPolicyToDelete(null)}
@@ -834,7 +899,7 @@ export default function GovernancePage() {
             </button>
             <button
               type="button"
-              onClick={handleDeletePolicy}
+              onClick={() => void handleDeletePolicy()}
               className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
             >
               Delete
@@ -843,7 +908,6 @@ export default function GovernancePage() {
         </div>
       </Modal>
 
-      {/* Regenerate API Key Confirmation Modal */}
       <Modal
         isOpen={showRegenModal}
         onClose={() => setShowRegenModal(false)}
@@ -851,25 +915,20 @@ export default function GovernancePage() {
       >
         <div className="space-y-4">
           <p className="text-xs text-slate-600 leading-relaxed">
-            Regenerating the public API key will immediately invalidate <code className="font-mono text-slate-900">{publicApiKey}</code>. Existing integrations will need the new key.
+            Regenerating the public API key will invalidate the current key. Existing integrations will need the new key.
           </p>
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setShowRegenModal(false)}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
-              onClick={() => {
-                const suffix = Math.random().toString(36).substring(2, 7);
-                setPublicApiKey(`pk_live_51Msz...${suffix}`);
-                setShowRegenModal(false);
-                showToast("New Public API Key generated!");
-              }}
-              className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700"
+              onClick={() => void regenerateApiKey()}
+              className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
             >
               Regenerate
             </button>
@@ -877,9 +936,8 @@ export default function GovernancePage() {
         </div>
       </Modal>
 
-      {/* Partner Sync Configuration Modal */}
       <Modal
-        isOpen={!!configPartner}
+        isOpen={Boolean(configPartner)}
         onClose={() => setConfigPartner(null)}
         title={configPartner ? `Configure ${configPartner.name}` : "Partner Config"}
       >
@@ -893,18 +951,24 @@ export default function GovernancePage() {
               <button
                 type="button"
                 onClick={() => setConfigPartner(null)}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Close
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const name = configPartner.name;
-                  setConfigPartner(null);
-                  showToast(`${name} sync verified and updated!`);
+                onClick={async () => {
+                  const record = partnerResource.data?.find((item) => item.id === configPartner.id);
+                  if (!record) return;
+                  try {
+                    await partnerResource.update(record.id, { ...recordData(record), status: "Active" });
+                    showToast(`${configPartner.name} sync verified`);
+                    setConfigPartner(null);
+                  } catch (error) {
+                    showToast(error instanceof Error ? error.message : "Partner sync failed");
+                  }
                 }}
-                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
+                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
               >
                 Test & Save Sync
               </button>

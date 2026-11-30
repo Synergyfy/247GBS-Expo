@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Search,
   Filter,
@@ -13,45 +13,80 @@ import {
   Gavel,
   X
 } from "lucide-react";
+import Modal from "@/app/component/Modal";
+import { type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+interface Ticket {
+  id: string;
+  user: string;
+  business: string;
+  reason: string;
+  status: string;
+  priority: "High" | "Medium" | "Low";
+  time: string;
+  replies: string[];
+}
+
+const META_KEYS = new Set([
+  "id",
+  "kind",
+  "key",
+  "ownerId",
+  "status",
+  "createdAt",
+  "updatedAt",
+]);
+
+function recordData(record: PlatformItem): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => !META_KEYS.has(key)),
+  );
+}
+
+function readText(source: Record<string, unknown>, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function mapTicket(record: PlatformItem): Ticket {
+  const source = record as Record<string, unknown>;
+  const priority = readText(source, ["priority"], "Medium");
+  const replies = Array.isArray(source.replies)
+    ? source.replies.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  return {
+    id: record.id,
+    user: readText(source, ["user", "email", "customer"], "—"),
+    business: readText(source, ["business", "businessName", "exhibitor"], "—"),
+    reason: readText(source, ["reason", "subject", "title"], record.key ?? "Support request"),
+    status: readText(source, ["ticketStatus", "status"], record.status),
+    priority: priority === "High" || priority === "Low" ? priority : "Medium",
+    time: readText(source, ["time", "submittedAt", "createdAt"], "—"),
+    replies,
+  };
+}
 
 export default function SupportCenterPage() {
+  const ticketResource = usePlatformResource<PlatformItem>("support_ticket");
+
   const [activeTab, setActiveTab] = useState("open");
   const [searchTerm, setSearchTerm] = useState("");
   const [priorityFilter, setPriorityFilter] = useState<"All" | "High" | "Medium" | "Low">("All");
-  const [tickets, setTickets] = useState([
-    {
-      id: "SUP-9921",
-      user: "John Doe",
-      business: "Global Tech Corp",
-      reason: "Pass Token validation assistance",
-      status: "Open",
-      priority: "High",
-      time: "2h ago"
-    },
-    {
-      id: "SUP-9942",
-      user: "Sarah Lane",
-      business: "Urban Threads Co.",
-      reason: "Duplicate season pass charge inquiry",
-      status: "Reviewing",
-      priority: "Medium",
-      time: "5h ago"
-    },
-    {
-      id: "SUP-9955",
-      user: "Alex Chen",
-      business: "Skyline Media",
-      reason: "Booth live stream configuration question",
-      status: "Awaiting Reply",
-      priority: "Low",
-      time: "1d ago"
-    }
-  ]);
-  const [selectedTicket, setSelectedTicket] = useState<(typeof tickets)[0] | null>(null);
+  const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [replyText, setReplyText] = useState("");
-  const [resolveTarget, setResolveTarget] = useState<(typeof tickets)[0] | null>(null);
+  const [resolveTarget, setResolveTarget] = useState<Ticket | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const tickets = useMemo(
+    () => (ticketResource.data ?? []).map(mapTicket),
+    [ticketResource.data],
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -63,40 +98,94 @@ export default function SupportCenterPage() {
     setPriorityFilter((prev) => order[(order.indexOf(prev) + 1) % order.length]);
   };
 
-  const filtered = tickets.filter((t) => {
+  const filtered = tickets.filter((ticket) => {
     const matchesSearch =
-      t.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.user.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.business.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.reason.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesPriority = priorityFilter === "All" || t.priority === priorityFilter;
+      ticket.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ticket.user.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ticket.business.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ticket.reason.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesPriority = priorityFilter === "All" || ticket.priority === priorityFilter;
     const matchesTab =
       activeTab === "closed"
-        ? t.status === "Resolved"
+        ? ticket.status === "Resolved"
         : activeTab === "arbitration"
-        ? t.status === "Escalated"
-        : t.status !== "Resolved";
+          ? ticket.status === "Escalated"
+          : ticket.status !== "Resolved";
     return matchesSearch && matchesPriority && matchesTab;
   });
 
+  const updateTicket = async (ticket: Ticket, patch: Record<string, unknown>, message: string) => {
+    const record = ticketResource.data?.find((item) => item.id === ticket.id);
+    if (!record) return;
+    try {
+      await ticketResource.update(ticket.id, { ...recordData(record), ...patch });
+      setOpenMenuId(null);
+      showToast(message);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Ticket update failed");
+    }
+  };
+
+  const handleEscalate = (ticket: Ticket) =>
+    void updateTicket(
+      ticket,
+      { status: "Escalated", priority: "High", ticketStatus: "Escalated" },
+      `Ticket ${ticket.id} escalated to Arbitration.`,
+    );
+
+  const handleResolve = (ticket: Ticket) =>
+    void updateTicket(
+      ticket,
+      { status: "Resolved", ticketStatus: "Resolved" },
+      `Ticket ${ticket.id} marked as Resolved.`,
+    );
+
+  const handleReply = (ticket: Ticket) => {
+    const body = replyText.trim();
+    if (!body) return;
+    const replies = Array.isArray(ticketResource.data?.find((item) => item.id === ticket.id)?.replies)
+      ? (ticketResource.data?.find((item) => item.id === ticket.id)?.replies as string[])
+      : [];
+    void updateTicket(
+      ticket,
+      { replies: [...replies, body], repliedAt: new Date().toISOString() },
+      `Reply sent on ${ticket.id}.`,
+    );
+    setReplyText("");
+    setSelectedTicket(null);
+  };
+
   return (
     <div className="space-y-5 sm:space-y-6 max-w-7xl mx-auto">
-      {/* Header (No decorative status pill) */}
       <div>
         <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
-          Platform Support & Helpdesk
+          Platform Support &amp; Helpdesk
         </h1>
         <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
           Resolve attendee inquiries, exhibitor technical requests, and CHS live chat escalations.
         </p>
       </div>
 
-      {/* Horizontal Scrollable Tabs */}
       <div className="flex gap-5 sm:gap-8 border-b border-slate-200 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
         {[
-          { id: "open", label: "Active Tickets", count: 14, icon: <AlertCircle className="w-4 h-4" /> },
-          { id: "arbitration", label: "Escalated", count: 3, icon: <Gavel className="w-4 h-4" /> },
-          { id: "closed", label: "Resolved", count: 128, icon: <CheckCircle2 className="w-4 h-4" /> }
+          {
+            id: "open",
+            label: "Active Tickets",
+            count: tickets.filter((ticket) => ticket.status !== "Resolved").length,
+            icon: <AlertCircle className="w-4 h-4" />,
+          },
+          {
+            id: "arbitration",
+            label: "Escalated",
+            count: tickets.filter((ticket) => ticket.status === "Escalated").length,
+            icon: <Gavel className="w-4 h-4" />,
+          },
+          {
+            id: "closed",
+            label: "Resolved",
+            count: tickets.filter((ticket) => ticket.status === "Resolved").length,
+            icon: <CheckCircle2 className="w-4 h-4" />,
+          },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -116,7 +205,6 @@ export default function SupportCenterPage() {
         ))}
       </div>
 
-      {/* Search & Priority Filter */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 sm:max-w-md">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -151,45 +239,51 @@ export default function SupportCenterPage() {
         </button>
       </div>
 
-      {/* Unified Support Tickets Container (No bulky left icon box, colored text priority) */}
+      {ticketResource.error && (
+        <p className="text-xs font-bold text-red-600">{ticketResource.error}</p>
+      )}
+
       <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden divide-y divide-slate-100">
-        {filtered.map((d) => (
+        {filtered.map((ticket) => (
           <div
-            key={d.id}
+            key={ticket.id}
             className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 hover:bg-slate-50/60 transition-colors"
           >
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-bold">
                 <div className="flex items-center gap-1.5">
                   <span className="font-black text-slate-400 uppercase tracking-wider">
-                    {d.id}
+                    {ticket.id}
                   </span>
                   <span className="text-slate-300">•</span>
-                  <span className="text-slate-400">{d.time}</span>
+                  <span className="text-slate-400">{ticket.time}</span>
                 </div>
                 <span
-                  className={`font-black uppercase tracking-wider ${
-                    d.priority === "High"
+                  className={`font-black uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                    ticket.priority === "High"
                       ? "text-red-600"
-                      : d.priority === "Medium"
-                      ? "text-amber-600"
-                      : "text-blue-600"
+                      : ticket.priority === "Medium"
+                        ? "text-amber-600"
+                        : "text-blue-600"
                   }`}
                 >
-                  {d.priority} Priority
+                  {ticket.priority} Priority
                 </span>
               </div>
 
               <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug">
-                {d.reason}
+                {ticket.reason}
               </h3>
 
               <div className="flex flex-wrap items-center gap-3.5 text-xs text-slate-600 font-medium pt-0.5">
                 <span className="flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-orange-600" /> {d.user}
+                  <User className="w-3.5 h-3.5 text-orange-600" /> {ticket.user}
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <Store className="w-3.5 h-3.5 text-orange-600" /> {d.business}
+                  <Store className="w-3.5 h-3.5 text-orange-600" /> {ticket.business}
+                </span>
+                <span className="text-[10px] font-black uppercase text-slate-400 whitespace-nowrap shrink-0">
+                  {ticket.status}
                 </span>
               </div>
             </div>
@@ -197,7 +291,10 @@ export default function SupportCenterPage() {
             <div className="flex items-center justify-end gap-2 pt-2.5 lg:pt-0 border-t border-slate-100 lg:border-0 shrink-0 relative">
               <button
                 type="button"
-                onClick={() => setSelectedTicket(d)}
+                onClick={() => {
+                  setSelectedTicket(ticket);
+                  setReplyText("");
+                }}
                 className="px-4 py-2 bg-slate-900 text-white rounded-xl font-bold text-xs hover:bg-orange-600 transition-all inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <span>Open Ticket</span>
@@ -205,34 +302,28 @@ export default function SupportCenterPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setOpenMenuId((prev) => (prev === d.id ? null : d.id))}
+                onClick={() => setOpenMenuId((prev) => (prev === ticket.id ? null : ticket.id))}
                 className="p-2 border border-slate-200/80 text-slate-400 rounded-xl hover:bg-slate-50 cursor-pointer"
                 aria-label="Ticket options"
               >
                 <MoreVertical className="w-4 h-4" />
               </button>
-              {openMenuId === d.id && (
+              {openMenuId === ticket.id && (
                 <div className="absolute right-0 top-12 z-30 w-44 bg-white rounded-xl border border-slate-200 shadow-lg py-1 text-xs font-bold">
                   <button
                     type="button"
-                    onClick={() => {
-                      setTickets((prev) =>
-                        prev.map((t) => (t.id === d.id ? { ...t, status: "Escalated", priority: "High" } : t))
-                      );
-                      setOpenMenuId(null);
-                      showToast(`Ticket ${d.id} escalated to Arbitration.`);
-                    }}
-                    className="w-full text-left px-3.5 py-2 text-amber-700 hover:bg-amber-50"
+                    onClick={() => handleEscalate(ticket)}
+                    className="w-full text-left px-3.5 py-2 text-amber-700 hover:bg-amber-50 cursor-pointer"
                   >
                     Escalate Ticket
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setResolveTarget(d);
+                      setResolveTarget(ticket);
                       setOpenMenuId(null);
                     }}
-                    className="w-full text-left px-3.5 py-2 text-emerald-700 hover:bg-emerald-50"
+                    className="w-full text-left px-3.5 py-2 text-emerald-700 hover:bg-emerald-50 cursor-pointer"
                   >
                     Mark Resolved
                   </button>
@@ -241,6 +332,15 @@ export default function SupportCenterPage() {
             </div>
           </div>
         ))}
+        {filtered.length === 0 && (
+          <div className="py-12 text-center px-4">
+            <AlertCircle className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+            <p className="text-sm font-bold text-slate-900">No tickets found</p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Support requests will appear here once submitted.
+            </p>
+          </div>
+        )}
       </div>
 
       {toastMsg && (
@@ -249,111 +349,107 @@ export default function SupportCenterPage() {
         </div>
       )}
 
-      {/* Ticket Detail & Reply Modal */}
-      {selectedTicket && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-900">
-                  {selectedTicket.id} • {selectedTicket.priority} Priority
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  {selectedTicket.user} ({selectedTicket.business})
-                </p>
+      <Modal
+        isOpen={Boolean(selectedTicket)}
+        onClose={() => setSelectedTicket(null)}
+        title={selectedTicket ? `${selectedTicket.id} • ${selectedTicket.priority} Priority` : "Ticket"}
+      >
+        {selectedTicket && (
+          <div className="space-y-3">
+            <p className="text-[11px] text-slate-500">
+              {selectedTicket.user} ({selectedTicket.business}) • Submitted {selectedTicket.time}
+            </p>
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-700">
+              <p className="font-bold text-slate-900 mb-1">{selectedTicket.reason}</p>
+              <p>Status: {selectedTicket.status}</p>
+            </div>
+            {selectedTicket.replies.length > 0 && (
+              <div className="space-y-1.5">
+                {selectedTicket.replies.map((reply, index) => (
+                  <p
+                    key={`${selectedTicket.id}-reply-${index}`}
+                    className="p-2.5 rounded-xl border border-slate-100 text-xs text-slate-600"
+                  >
+                    {reply}
+                  </p>
+                ))}
               </div>
+            )}
+            <textarea
+              rows={3}
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              placeholder="Type your response to the user or exhibitor..."
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-orange-500"
+            />
+            <div className="flex justify-between items-center gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setSelectedTicket(null)}
-                className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center"
+                onClick={() => {
+                  const target = selectedTicket;
+                  setSelectedTicket(null);
+                  setResolveTarget(target);
+                }}
+                className="px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-50 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Resolve Ticket
               </button>
-            </div>
-            <div className="p-4 space-y-3">
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-700">
-                <p className="font-bold text-slate-900 mb-1">{selectedTicket.reason}</p>
-                <p>Submitted {selectedTicket.time} • Status: <strong>{selectedTicket.status}</strong></p>
-              </div>
-              <textarea
-                rows={3}
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                placeholder="Type your response to the user or exhibitor..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-orange-500"
-              />
-              <div className="flex justify-between items-center gap-2 pt-2 border-t border-slate-100">
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    const target = selectedTicket;
-                    setSelectedTicket(null);
-                    setResolveTarget(target);
-                  }}
-                  className="px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-50"
+                  onClick={() => setSelectedTicket(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
-                  Resolve Ticket
+                  Close
                 </button>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTicket(null)}
-                    className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
-                  >
-                    Close
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!replyText.trim()) return;
-                      showToast(`Reply sent on ${selectedTicket.id}!`);
-                      setReplyText("");
-                      setSelectedTicket(null);
-                    }}
-                    className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700"
-                  >
-                    Send Reply
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => handleReply(selectedTicket)}
+                  className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
+                >
+                  Send Reply
+                </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* Resolve Confirmation Modal */}
-      {resolveTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-sm border border-slate-200 shadow-2xl p-5 space-y-4">
-            <h3 className="text-sm font-extrabold text-slate-900">Resolve Support Ticket</h3>
+      <Modal
+        isOpen={Boolean(resolveTarget)}
+        onClose={() => setResolveTarget(null)}
+        title="Resolve Support Ticket"
+        maxWidth="md"
+      >
+        {resolveTarget && (
+          <div className="space-y-4">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Mark ticket <strong className="text-slate-900">{resolveTarget.id}</strong> ({resolveTarget.reason}) as resolved and notify {resolveTarget.user}?
+              Mark ticket <strong className="text-slate-900">{resolveTarget.id}</strong> (
+              {resolveTarget.reason}) as resolved and notify {resolveTarget.user}?
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setResolveTarget(null)}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setTickets((prev) =>
-                    prev.map((t) => (t.id === resolveTarget.id ? { ...t, status: "Resolved" } : t))
-                  );
-                  showToast(`Ticket ${resolveTarget.id} marked as Resolved.`);
+                  if (!resolveTarget) return;
+                  void handleResolve(resolveTarget);
                   setResolveTarget(null);
                 }}
-                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
               >
                 Resolve
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

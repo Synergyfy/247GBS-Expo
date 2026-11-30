@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Bell,
@@ -10,12 +10,14 @@ import {
   CheckCircle2,
   X
 } from "lucide-react";
+import { platformApi, type PlatformInput, type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 import {
   ChsNotification,
   NotificationRole,
-  getStoredNotifications,
-  saveStoredNotifications,
-  INITIAL_NOTIFICATIONS
+  dispatchNotificationsChanged,
+  mapNotificationRecord,
+  platformData,
 } from "@/data/notifications";
 
 interface NotificationsViewProps {
@@ -24,55 +26,96 @@ interface NotificationsViewProps {
 
 export default function NotificationsView({ role }: NotificationsViewProps) {
   const router = useRouter();
-  const [notifications, setNotifications] = useState<ChsNotification[]>(INITIAL_NOTIFICATIONS[role]);
+  const notificationResource = usePlatformResource<PlatformItem>("notification");
   const [filter, setFilter] = useState<"all" | "unread" | "event" | "payment" | "system" | "reward">("all");
   const [showClearModal, setShowClearModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ChsNotification | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    setNotifications(getStoredNotifications(role));
-  }, [role]);
+  const notifications = useMemo(
+    () => (notificationResource.data ?? []).map((record) => mapNotificationRecord(record, role)),
+    [notificationResource.data, role],
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
   };
 
-  const updateAndSync = (next: ChsNotification[]) => {
-    setNotifications(next);
-    saveStoredNotifications(role, next);
+  const toInput = (record: PlatformItem, patch: Record<string, unknown>): PlatformInput => ({
+    data: { ...platformData(record), ...patch },
+  });
+
+  const updateRecord = async (item: ChsNotification, read: boolean) => {
+    const record = notificationResource.data?.find((entry) => entry.id === item.id);
+    if (!record) throw new Error("Notification no longer available");
+    await platformApi.update<PlatformItem>("notification", item.id, toInput(record, { read }));
   };
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const runMutation = async (action: () => Promise<void>, successMessage?: string) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await action();
+      dispatchNotificationsChanged();
+      if (successMessage) showToast(successMessage);
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Notification update failed");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unreadCount = notifications.filter((item) => item.read !== true).length;
 
   const filtered = notifications.filter((item) => {
-    if (filter === "unread") return !item.read;
+    if (filter === "unread") return item.read !== true;
     if (filter === "all") return true;
     return item.category === filter;
   });
 
   const handleMarkAllRead = () => {
-    updateAndSync(notifications.map((n) => ({ ...n, read: true })));
-    showToast("All notifications marked as read.");
+    void runMutation(async () => {
+      await Promise.all(
+        notifications
+          .filter((item) => item.read !== true)
+          .map((item) => updateRecord(item, true)),
+      );
+      await notificationResource.reload();
+    }, "All notifications marked as read.");
   };
 
   const handleConfirmClearAll = () => {
-    updateAndSync([]);
-    setShowClearModal(false);
-    showToast("All notifications cleared.");
+    void runMutation(async () => {
+      await Promise.all(notifications.map((item) => platformApi.remove("notification", item.id)));
+      await notificationResource.reload();
+      setShowClearModal(false);
+    }, "All notifications cleared.");
   };
 
   const handleOpenItem = (item: ChsNotification) => {
-    if (!item.read) {
-      updateAndSync(notifications.map((n) => (n.id === item.id ? { ...n, read: true } : n)));
-    }
-    router.push(item.href);
+    void (async () => {
+      if (item.read !== true) {
+        const updated = await runMutation(async () => {
+          await updateRecord(item, true);
+          await notificationResource.reload();
+        });
+        if (!updated) return;
+      }
+      router.push(item.href);
+    })();
   };
 
-  const handleToggleRead = (e: React.MouseEvent, id: string) => {
+  const handleToggleRead = (e: React.MouseEvent, item: ChsNotification) => {
     e.stopPropagation();
-    updateAndSync(notifications.map((n) => (n.id === id ? { ...n, read: !n.read } : n)));
+    void runMutation(async () => {
+      await updateRecord(item, item.read !== true);
+      await notificationResource.reload();
+    });
   };
 
   const handleDeleteOne = (e: React.MouseEvent, item: ChsNotification) => {
@@ -82,9 +125,11 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
 
   const handleConfirmDeleteOne = () => {
     if (!deleteTarget) return;
-    updateAndSync(notifications.filter((n) => n.id !== deleteTarget.id));
-    setDeleteTarget(null);
-    showToast("Notification deleted.");
+    const target = deleteTarget;
+    void runMutation(async () => {
+      await notificationResource.remove(target.id);
+      setDeleteTarget(null);
+    }, "Notification deleted.");
   };
 
   const categoryColor = (cat: ChsNotification["category"]) => {
@@ -120,7 +165,8 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
             <button
               type="button"
               onClick={handleMarkAllRead}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 hover:border-orange-500 hover:text-orange-600 transition-colors cursor-pointer shadow-2xs"
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 hover:border-orange-500 hover:text-orange-600 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
             >
               <CheckCheck className="w-3.5 h-3.5 text-orange-600" />
               <span>Mark All Read</span>
@@ -130,7 +176,8 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
             <button
               type="button"
               onClick={() => setShowClearModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors cursor-pointer shadow-2xs"
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear All</span>
@@ -164,9 +211,19 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
         ))}
       </div>
 
+      {(notificationResource.error || actionError) && (
+        <p className="text-[11px] font-bold text-red-600">
+          {actionError || notificationResource.error}
+        </p>
+      )}
+
       {/* Notifications List */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden divide-y divide-slate-100">
-        {filtered.length === 0 ? (
+        {notificationResource.loading ? (
+          <div className="p-10 sm:p-14 text-center text-[11px] font-medium text-slate-500">
+            Loading notifications...
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="p-10 sm:p-14 text-center space-y-2">
             <div className="w-11 h-11 rounded-2xl bg-slate-50 text-slate-400 flex items-center justify-center mx-auto">
               <Bell className="w-5 h-5" />
@@ -184,19 +241,19 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
               key={item.id}
               onClick={() => handleOpenItem(item)}
               className={`p-3.5 sm:p-4 hover:bg-slate-50/70 transition-colors cursor-pointer space-y-1.5 ${
-                !item.read ? "bg-orange-50/25" : ""
+                item.read !== true ? "bg-orange-50/25" : ""
               }`}
             >
               {/* Line 1: Category • Time + Read Status */}
               <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
                 <div className="flex items-center gap-1.5">
-                  {!item.read && <span className="w-2 h-2 rounded-full bg-orange-600 shrink-0" />}
+                  {item.read !== true && <span className="w-2 h-2 rounded-full bg-orange-600 shrink-0" />}
                   <span className={categoryColor(item.category)}>{item.category}</span>
                   <span className="text-slate-300">•</span>
                   <span className="text-slate-400">{item.createdAt}</span>
                 </div>
-                <span className={item.read ? "text-slate-400" : "text-orange-600 font-extrabold"}>
-                  {item.read ? "Read" : "New"}
+                <span className={item.read === true ? "text-slate-400" : "text-orange-600 font-extrabold"}>
+                  {item.read === true ? "Read" : "New"}
                 </span>
               </div>
 
@@ -219,10 +276,10 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={(e) => handleToggleRead(e, item.id)}
+                    onClick={(e) => handleToggleRead(e, item)}
                     className="text-[11px] font-bold text-slate-500 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-slate-100 cursor-pointer"
                   >
-                    {item.read ? "Mark Unread" : "Mark Read"}
+                    {item.read === true ? "Mark Unread" : "Mark Read"}
                   </button>
                   <button
                     type="button"
@@ -275,7 +332,8 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
               <button
                 type="button"
                 onClick={handleConfirmClearAll}
-                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
               >
                 Clear
               </button>
@@ -312,7 +370,8 @@ export default function NotificationsView({ role }: NotificationsViewProps) {
               <button
                 type="button"
                 onClick={handleConfirmDeleteOne}
-                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 cursor-pointer disabled:opacity-50"
               >
                 Delete
               </button>
