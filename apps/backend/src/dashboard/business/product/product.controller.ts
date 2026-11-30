@@ -43,3 +43,18 @@ export class ProductController {
         return this.productService.remove(userId, id);
     }
 }
+
+@Controller('product')
+export class PublicProductController {
+    constructor(private readonly productService: ProductService) { }
+
+    @Get()
+    findAll() {
+        return this.productService.findAllPublic();
+    }
+
+    @Get(':id')
+    findOne(@Param('id') id: string) {
+        return this.productService.findOne(id);
+    }
+}

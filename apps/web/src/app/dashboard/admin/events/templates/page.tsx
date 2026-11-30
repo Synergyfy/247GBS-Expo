@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -13,65 +13,86 @@ import {
   CheckCircle2,
   Check
 } from "lucide-react";
-import {
-  DEFAULT_EVENT_CATEGORIES,
-  getStoredCategories,
-  saveStoredCategories
-} from "@/data/categories";
-import {
-  GlobalTicketTemplate,
-  DEFAULT_TICKET_TEMPLATES,
-  getStoredTicketTemplates,
-  saveStoredTicketTemplates
-} from "@/data/ticketTemplates";
+import { type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+interface GlobalTicketTemplate {
+  id: string;
+  name: string;
+  access: string;
+  minPrice: number;
+  maxPrice: number;
+  isGiftOnly?: boolean;
+  priceRange: string;
+  status: string;
+  commission?: string;
+  description?: string;
+}
+
+function recordText(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function recordNumber(item: PlatformItem, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+function mapTemplate(item: PlatformItem): GlobalTicketTemplate {
+  const minPrice = recordNumber(item, ["minPrice"], 0);
+  const maxPrice = recordNumber(item, ["maxPrice"], 0);
+  const isGiftOnly = item.isGiftOnly === true || maxPrice === 0;
+  return {
+    id: item.id,
+    name: recordText(item, ["name", "title"], "Untitled template"),
+    access: recordText(item, ["access"], "General"),
+    minPrice,
+    maxPrice,
+    isGiftOnly,
+    priceRange: recordText(item, ["priceRange"], isGiftOnly ? "GIFT ONLY" : `£${minPrice} - £${maxPrice}`),
+    status: recordText(item, ["statusText", "templateStatus"], item.status.toUpperCase() === "ACTIVE" ? "Active" : "Draft"),
+    commission: recordText(item, ["commission"], ""),
+    description: recordText(item, ["description"], "")
+  };
+}
 
 export default function TicketTemplatesPage() {
-  // Event Types State
-  const [categories, setCategories] = useState<string[]>(DEFAULT_EVENT_CATEGORIES);
+  const typesResource = usePlatformResource<PlatformItem>("event_type");
+  const templatesResource = usePlatformResource<PlatformItem>("ticket_template");
   const [isAddingCategory, setIsAddingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [categoryToDelete, setCategoryToDelete] = useState<string | null>(null);
-
-  // Templates State
-  const [templates, setTemplates] = useState<GlobalTicketTemplate[]>(DEFAULT_TICKET_TEMPLATES);
   const [templateToDelete, setTemplateToDelete] = useState<GlobalTicketTemplate | null>(null);
-
-  // Toast State
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const eventTypes = (typesResource.data ?? [])
+    .map((item) => ({
+      id: item.id,
+      name: recordText(item, ["name", "label", "value", "key"], "")
+    }))
+    .filter((item) => item.name);
+  const categories = eventTypes.map((item) => item.name);
+  const templates = (templatesResource.data ?? []).map(mapTemplate);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  useEffect(() => {
-    setCategories(getStoredCategories());
-    setTemplates(getStoredTicketTemplates());
-
-    const handleCategorySync = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail)) {
-        setCategories(e.detail);
-      }
-    };
-
-    const handleTemplateSync = (e: any) => {
-      if (e?.detail && Array.isArray(e.detail)) {
-        setTemplates(e.detail);
-      }
-    };
-
-    window.addEventListener("event_types_changed", handleCategorySync);
-    window.addEventListener("event_categories_changed", handleCategorySync);
-    window.addEventListener("ticket_templates_changed", handleTemplateSync);
-    return () => {
-      window.removeEventListener("event_types_changed", handleCategorySync);
-      window.removeEventListener("event_categories_changed", handleCategorySync);
-      window.removeEventListener("ticket_templates_changed", handleTemplateSync);
-    };
-  }, []);
-
-  // Event Type Actions
-  const handleAddCategory = (e?: React.FormEvent) => {
+  const handleAddCategory = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
@@ -79,26 +100,37 @@ export default function TicketTemplatesPage() {
       showToast(`Event type "${trimmed}" already exists`);
       return;
     }
-    const updated = [...categories, trimmed];
-    setCategories(updated);
-    saveStoredCategories(updated);
-    setNewCategoryName("");
-    setIsAddingCategory(false);
-    showToast(`Event type "${trimmed}" added successfully`);
+    setActionError(null);
+    try {
+      await typesResource.create({ name: trimmed });
+      setNewCategoryName("");
+      setIsAddingCategory(false);
+      showToast(`Event type "${trimmed}" added successfully`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Unable to add event type");
+    }
   };
 
-  const handleRemoveCategory = (catToRemove: string) => {
-    const updated = categories.filter((c) => c !== catToRemove);
-    setCategories(updated);
-    saveStoredCategories(updated);
-    showToast(`Event type "${catToRemove}" removed`);
+  const handleRemoveCategory = async (catToRemove: string) => {
+    const target = eventTypes.find((item) => item.name === catToRemove);
+    if (!target) return;
+    setActionError(null);
+    try {
+      await typesResource.remove(target.id);
+      showToast(`Event type "${catToRemove}" removed`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Unable to remove event type");
+    }
   };
 
-  const handleDeleteTemplate = (id: string, name: string) => {
-    const updated = templates.filter((t) => t.id !== id);
-    setTemplates(updated);
-    saveStoredTicketTemplates(updated);
-    showToast(`Template "${name}" deleted`);
+  const handleDeleteTemplate = async (id: string, name: string) => {
+    setActionError(null);
+    try {
+      await templatesResource.remove(id);
+      showToast(`Template "${name}" deleted`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Unable to delete template");
+    }
   };
 
   return (
@@ -145,6 +177,11 @@ export default function TicketTemplatesPage() {
           <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-1">
             Global ticket pricing caps, attendee access presets, and centralized event types.
           </p>
+          {(typesResource.error || templatesResource.error || actionError) && (
+            <p className="text-[11px] font-medium text-red-600 mt-1">
+              {actionError || typesResource.error || templatesResource.error}
+            </p>
+          )}
         </div>
 
         <Link

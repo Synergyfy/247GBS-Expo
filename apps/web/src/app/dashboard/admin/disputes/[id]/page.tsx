@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -21,51 +21,76 @@ import {
   Lock,
   Calendar
 } from "lucide-react";
-import {
-  INITIAL_DISPUTES,
-  STAGES,
-  Dispute,
-  getStoredDisputes,
-  updateDisputeRecord
-} from "../data";
+import { STAGES, type Dispute } from "../data";
+import { platformApi, type PlatformItem } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
 
-export default function DisputeDetailPage() {
-  const params = useParams();
-  const router = useRouter();
-  const rawId = params?.id as string;
+function textValue(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
 
-  const initialDispute =
-    INITIAL_DISPUTES.find((d) => d.id.toLowerCase() === rawId?.toLowerCase()) ||
-    INITIAL_DISPUTES[0];
+function mapDispute(item: PlatformItem): Dispute {
+  const rawStage = textValue(item, ["stage", "status"], "OPEN").toUpperCase();
+  const stage: Dispute["status"] =
+    rawStage === "REVIEW" || rawStage === "MEDIATE" || rawStage === "DECIDE" ? rawStage : "OPEN";
+  const rawPriority = textValue(item, ["priority"], "MEDIUM").toUpperCase();
 
-  const [dispute, setDispute] = useState<Dispute>(initialDispute);
-  const [internalNote, setInternalNote] = useState("");
+  return {
+    id: item.id,
+    subject: textValue(item, ["subject", "title"], "Untitled dispute"),
+    complainant: textValue(item, ["complainant", "customer"], "Complainant"),
+    complainantEmail: textValue(item, ["complainantEmail"], ""),
+    respondent: textValue(item, ["respondent", "business"], "Respondent"),
+    respondentEmail: textValue(item, ["respondentEmail"], ""),
+    status: stage,
+    priority: rawPriority === "CRITICAL" || rawPriority === "HIGH" ? rawPriority : "MEDIUM",
+    date: item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "—",
+    amount: textValue(item, ["amount", "claimAmount"], "N/A"),
+    details: textValue(item, ["details", "description"], "No case details provided."),
+    evidence: textValue(item, ["evidence"], "No evidence uploaded."),
+    category: textValue(item, ["category"], ""),
+    sla: textValue(item, ["sla"], ""),
+    ruling: textValue(item, ["ruling"], ""),
+    bookingRef: textValue(item, ["bookingRef"], "")
+  };
+}
 
-  useEffect(() => {
-    const stored = getStoredDisputes();
-    const matched = stored.find((d) => d.id.toLowerCase() === rawId?.toLowerCase());
-    if (matched) setDispute(matched);
-  }, [rawId]);
-  const [timeline, setTimeline] = useState([
+function getInitialTimeline(dispute: Dispute | null) {
+  if (!dispute) return [];
+  return [
     {
-      actor: dispute.complainant,
+      actor: dispute.complainant || "Complainant",
       action: "Dispute Logged",
       time: dispute.date,
       desc: "Complainant submitted formal dispute and requested platform review."
-    },
-    {
-      actor: "Escrow Protocol",
-      action: "Funds Frozen",
-      time: "1h ago",
-      desc: `Automated hold placed on payout settlement batch for ${dispute.respondent}.`
-    },
-    {
-      actor: "Compliance Officer",
-      action: "Case Assigned",
-      time: "45m ago",
-      desc: "Case triaged and placed in compliance review queue."
     }
-  ]);
+  ];
+}
+
+export default function DisputeDetailPage() {
+  const params = useParams();
+  const rawId = params?.id as string;
+  const disputesResource = useApiResource<PlatformItem[]>("/admin/disputes");
+
+  const [dispute, setDispute] = useState<Dispute | null>(null);
+  const [internalNote, setInternalNote] = useState("");
+  const [timeline, setTimeline] = useState<ReturnType<typeof getInitialTimeline>>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const matched = (disputesResource.data ?? [])
+      .map(mapDispute)
+      .find((item) => item.id.toLowerCase() === rawId?.toLowerCase());
+    if (matched && (!dispute || dispute.id !== matched.id)) {
+      setDispute(matched);
+      setTimeline(getInitialTimeline(matched));
+    }
+  }, [disputesResource.data, rawId, dispute]);
 
   // Toast notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -77,17 +102,25 @@ export default function DisputeDetailPage() {
     }, 4000);
   };
 
-  const handleUpdateStage = (newStage: Dispute["status"]) => {
-    setDispute((prev) => ({ ...prev, status: newStage }));
+  const persistDispute = async (patch: Record<string, unknown>) => {
+    if (!dispute) return false;
+    setActionError(null);
+    try {
+      await platformApi.update("dispute", dispute.id, { data: patch });
+      await disputesResource.reload();
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Dispute update failed");
+      return false;
+    }
+  };
+
+  const handleUpdateStage = async (newStage: Dispute["status"]) => {
+    if (!dispute) return;
+    const saved = await persistDispute({ stage: newStage });
+    if (!saved) return;
     const stageName = STAGES.find((s) => s.id === newStage)?.label || newStage;
-    updateDisputeRecord(
-      dispute.id,
-      { status: newStage },
-      {
-        title: `Dispute ${dispute.id} Updated`,
-        message: `Your case "${dispute.subject}" moved to ${stageName}.`
-      }
-    );
+    setDispute((prev) => (prev ? { ...prev, status: newStage } : prev));
     setTimeline((prev) => [
       {
         actor: "Admin",
@@ -100,17 +133,12 @@ export default function DisputeDetailPage() {
     showToast(`Case stage changed to ${stageName}`);
   };
 
-  const handleApproveRefund = () => {
+  const handleApproveRefund = async () => {
+    if (!dispute) return;
     const ruling = `Refund of ${dispute.amount} approved by Platform Admin.`;
-    setDispute((prev) => ({ ...prev, status: "DECIDE", ruling }));
-    updateDisputeRecord(
-      dispute.id,
-      { status: "DECIDE", ruling, sla: "Resolved SLA" },
-      {
-        title: `Ruling Issued: ${dispute.id}`,
-        message: `${ruling} Case "${dispute.subject}" is now resolved.`
-      }
-    );
+    const saved = await persistDispute({ stage: "DECIDE", ruling, sla: "Resolved SLA" });
+    if (!saved) return;
+    setDispute((prev) => (prev ? { ...prev, status: "DECIDE", ruling } : prev));
     setTimeline((prev) => [
       {
         actor: "Admin",
@@ -123,17 +151,12 @@ export default function DisputeDetailPage() {
     showToast(`Refund of ${dispute.amount} approved for ${dispute.complainant}`);
   };
 
-  const handleDismissDispute = () => {
+  const handleDismissDispute = async () => {
+    if (!dispute) return;
     const ruling = `Claim dismissed in favor of ${dispute.respondent}.`;
-    setDispute((prev) => ({ ...prev, status: "DECIDE", ruling }));
-    updateDisputeRecord(
-      dispute.id,
-      { status: "DECIDE", ruling, sla: "Resolved SLA" },
-      {
-        title: `Ruling Issued: ${dispute.id}`,
-        message: `${ruling} Check your Support & Disputes page for details.`
-      }
-    );
+    const saved = await persistDispute({ stage: "DECIDE", ruling, sla: "Resolved SLA" });
+    if (!saved) return;
+    setDispute((prev) => (prev ? { ...prev, status: "DECIDE", ruling } : prev));
     setTimeline((prev) => [
       {
         actor: "Admin",
@@ -146,16 +169,11 @@ export default function DisputeDetailPage() {
     showToast(`Dispute dismissed in favor of ${dispute.respondent}`);
   };
 
-  const handleEscalateMediation = () => {
-    setDispute((prev) => ({ ...prev, status: "MEDIATE" }));
-    updateDisputeRecord(
-      dispute.id,
-      { status: "MEDIATE" },
-      {
-        title: `Dispute Escalated: ${dispute.id}`,
-        message: `Your case "${dispute.subject}" has been escalated to Mediation.`
-      }
-    );
+  const handleEscalateMediation = async () => {
+    if (!dispute) return;
+    const saved = await persistDispute({ stage: "MEDIATE" });
+    if (!saved) return;
+    setDispute((prev) => (prev ? { ...prev, status: "MEDIATE" } : prev));
     setTimeline((prev) => [
       {
         actor: "Admin",
@@ -184,7 +202,33 @@ export default function DisputeDetailPage() {
     showToast("Investigation note recorded");
   };
 
-  const currentStageObj = STAGES.find((s) => s.id === dispute.status);
+  const currentStageObj = dispute ? STAGES.find((s) => s.id === dispute.status) : undefined;
+
+  if (!dispute) {
+    return (
+      <div className="max-w-6xl mx-auto space-y-3 sm:space-y-4">
+        <Link
+          href="/dashboard/admin/disputes"
+          className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-slate-500 hover:text-orange-600 transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Disputes</span>
+        </Link>
+        <div className="bg-white p-8 rounded-xl sm:rounded-2xl border border-slate-200/80 shadow-2xs text-center">
+          <FileText className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+          <h1 className="text-sm font-extrabold text-slate-900">
+            {disputesResource.loading ? "Loading dispute" : "No dispute found"}
+          </h1>
+          <p className="text-xs text-slate-500 font-medium mt-1">
+            {disputesResource.error ||
+              (disputesResource.loading
+                ? "Fetching the latest arbitration case."
+                : "This case is unavailable or has been removed.")}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto space-y-3 sm:space-y-4 pb-24 lg:pb-12 relative">
@@ -263,6 +307,7 @@ export default function DisputeDetailPage() {
         <h1 className="text-xs sm:text-sm font-extrabold text-slate-900 tracking-tight leading-snug">
           {dispute.subject}
         </h1>
+        {actionError && <p className="text-[11px] font-medium text-red-600">{actionError}</p>}
       </div>
 
       {/* Layout Grid */}
@@ -323,7 +368,7 @@ export default function DisputeDetailPage() {
             </h3>
             <div className="bg-slate-950 text-emerald-400 font-mono text-[10px] sm:text-[11px] p-3 rounded-xl leading-relaxed overflow-x-auto shadow-inner border border-slate-800">
               <div className="text-slate-400 text-[9px] mb-1 uppercase tracking-widest pb-1 border-b border-slate-800">
-                // FORENSIC AUDIT RECORD • HASH VERIFIED
+                // EVIDENCE RECORD
               </div>
               {dispute.evidence}
             </div>
@@ -455,7 +500,7 @@ export default function DisputeDetailPage() {
                 <span className="text-slate-500 font-medium flex items-center gap-1">
                   <Lock className="w-3 h-3 text-orange-600" /> Escrow Status
                 </span>
-                <span className="font-bold text-slate-900">Held in Escrow</span>
+                  <span className="font-bold text-slate-900">Not recorded</span>
               </div>
 
               <div className="flex items-center justify-between p-2 bg-slate-50 rounded-lg border border-slate-100 text-[10px] sm:text-[11px]">

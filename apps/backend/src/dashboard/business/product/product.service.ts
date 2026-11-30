@@ -39,6 +39,13 @@ export class ProductService {
         });
     }
 
+    async findAllPublic() {
+        return this.prisma.product.findMany({
+            include: { booth: true },
+            orderBy: { createdAt: 'desc' },
+        });
+    }
+
     async findByBooth(boothId: string) {
         return this.prisma.product.findMany({
             where: { boothId },

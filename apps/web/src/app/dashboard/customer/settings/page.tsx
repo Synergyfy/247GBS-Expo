@@ -1,43 +1,94 @@
 "use client";
 
-import React, { useState } from "react";
-import Link from "next/link";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import {
-  Settings,
-  Bell,
-  Tv,
-  ShieldCheck,
-  Smartphone,
-  Globe,
-  CheckCircle2,
-  Lock,
-  LogOut,
-  Moon,
-  Volume2,
-  X
-} from "lucide-react";
+import { Bell, Tv, ShieldCheck, Smartphone, CheckCircle2, X } from "lucide-react";
+import { getStoredUser } from "@/lib/auth";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+import { recordData, recordText } from "../customerApi";
+
+interface Preferences {
+  streamQuality: string;
+  autoplayDemos: boolean;
+  chatNotifications: boolean;
+  sessionAlerts: boolean;
+  rewardDropAlerts: boolean;
+  autoLockPassport: boolean;
+}
+
+const DEFAULT_PREFERENCES: Preferences = {
+  streamQuality: "1080p",
+  autoplayDemos: true,
+  chatNotifications: true,
+  sessionAlerts: true,
+  rewardDropAlerts: true,
+  autoLockPassport: false,
+};
 
 export default function CustomerSettingsPage() {
+  const profileResource = usePlatformResource<PlatformItem>("user_profile");
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [sessionEmail, setSessionEmail] = useState("");
+  const [preferences, setPreferences] = useState<Preferences>(DEFAULT_PREFERENCES);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  // Experience and playback preferences
-  const [streamQuality, setStreamQuality] = useState("1080p");
-  const [autoplayDemos, setAutoplayDemos] = useState(true);
-  const [chatNotifications, setChatNotifications] = useState(true);
-  const [sessionAlerts, setSessionAlerts] = useState(true);
-  const [rewardDropAlerts, setRewardDropAlerts] = useState(true);
-  const [autoLockPassport, setAutoLockPassport] = useState(false);
+  useEffect(() => {
+    const stored = getStoredUser();
+    setSessionEmail(stored?.email || "");
+  }, []);
 
-  const handleSave = (e: React.FormEvent) => {
+  useEffect(() => {
+    const record = profileResource.data?.[0];
+    if (!record) return;
+    const stored = record.preferences;
+    if (!stored || typeof stored !== "object") return;
+    setPreferences({
+      streamQuality: recordText(stored as Record<string, unknown>, ["streamQuality"], DEFAULT_PREFERENCES.streamQuality),
+      autoplayDemos: (stored as Record<string, unknown>).autoplayDemos === true,
+      chatNotifications: (stored as Record<string, unknown>).chatNotifications === true,
+      sessionAlerts: (stored as Record<string, unknown>).sessionAlerts === true,
+      rewardDropAlerts: (stored as Record<string, unknown>).rewardDropAlerts === true,
+      autoLockPassport: (stored as Record<string, unknown>).autoLockPassport === true,
+    });
+  }, [profileResource.data]);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3000);
+    setIsSaving(true);
+    setActionError(null);
+    setSavedSuccess(false);
+    try {
+      const existing = profileResource.data?.[0];
+      const stored = getStoredUser();
+      const payload: Record<string, unknown> = {
+        ...(existing ? recordData(existing) : {}),
+        recordType: "customer_profile",
+        fullName: recordText(existing || {}, ["fullName"], stored?.name || ""),
+        email: recordText(existing || {}, ["email"], stored?.email || ""),
+        preferences,
+      };
+      if (existing) {
+        await profileResource.update(existing.id, payload);
+      } else {
+        await profileResource.create(payload);
+      }
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Unable to save settings");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const update = <K extends keyof Preferences>(key: K, value: Preferences[K]) => {
+    setPreferences((prev) => ({ ...prev, [key]: value }));
   };
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6 pb-12">
-      {/* 100% Full-Width Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
           <h1 className="text-base sm:text-xl font-extrabold text-slate-900 tracking-tight uppercase">
@@ -49,7 +100,12 @@ export default function CustomerSettingsPage() {
         </div>
       </div>
 
-      {/* Floating Toast Notification (Slides in from top-right) */}
+      {(profileResource.error || actionError) && (
+        <div className="rounded-xl border border-red-100 bg-white px-4 py-3 text-xs font-semibold text-red-600">
+          {actionError || profileResource.error}
+        </div>
+      )}
+
       <AnimatePresence>
         {savedSuccess && (
           <motion.div
@@ -63,16 +119,16 @@ export default function CustomerSettingsPage() {
               <CheckCircle2 className="w-4 h-4" />
             </div>
             <div className="min-w-0 pr-1">
-              <p className="text-xs font-bold text-white">Settings Saved</p>
+              <p className="text-xs font-bold text-white">Settings saved</p>
               <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
-                Account preferences saved successfully.
+                Preferences were stored through the expo API.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setSavedSuccess(false)}
               className="text-slate-400 hover:text-white p-1 rounded-lg ml-auto shrink-0 transition-colors"
-              aria-label="Dismiss toast"
+              aria-label="Dismiss"
             >
               <X className="w-4 h-4" />
             </button>
@@ -81,7 +137,6 @@ export default function CustomerSettingsPage() {
       </AnimatePresence>
 
       <form onSubmit={handleSave} className="space-y-5">
-        {/* Stream Playback Card */}
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
             <div className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
@@ -89,7 +144,7 @@ export default function CustomerSettingsPage() {
             </div>
             <div>
               <h2 className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-wider">
-                Expo Stage & Stream Playback
+                Expo Stage &amp; Stream Playback
               </h2>
               <p className="text-[11px] text-slate-500">
                 Adjust visual quality and interactive presentation settings.
@@ -101,12 +156,12 @@ export default function CustomerSettingsPage() {
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-700">Default Stream Quality</label>
               <select
-                value={streamQuality}
-                onChange={(e) => setStreamQuality(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 font-medium focus:outline-none focus:border-orange-500 focus:bg-white transition-all"
+                value={preferences.streamQuality}
+                onChange={(e) => update("streamQuality", e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 font-medium focus:outline-none focus:border-orange-500 transition-all"
               >
                 <option value="auto">Auto (Adaptive Bitrate)</option>
-                <option value="1080p">1080p Full HD (Recommended)</option>
+                <option value="1080p">1080p Full HD</option>
                 <option value="720p">720p Mobile Data Saver</option>
                 <option value="4k">4K Ultra HD</option>
               </select>
@@ -117,14 +172,14 @@ export default function CustomerSettingsPage() {
               <input
                 type="text"
                 disabled
-                value="Europe/London (GMT+1) • Synced"
-                className="w-full px-3.5 py-2.5 bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-500 font-medium cursor-not-allowed"
+                value={Intl.DateTimeFormat().resolvedOptions().timeZone || "Local timezone"}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-500 font-medium cursor-not-allowed"
               />
             </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 space-y-3">
-            <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors">
+          <div className="pt-2 border-t border-slate-100">
+            <label className="flex items-center justify-between gap-3 py-3 cursor-pointer">
               <div>
                 <span className="text-xs font-bold text-slate-900 block">Autoplay Booth Product Demos</span>
                 <span className="text-[11px] text-slate-500 block mt-0.5">
@@ -133,15 +188,14 @@ export default function CustomerSettingsPage() {
               </div>
               <input
                 type="checkbox"
-                checked={autoplayDemos}
-                onChange={(e) => setAutoplayDemos(e.target.checked)}
+                checked={preferences.autoplayDemos}
+                onChange={(e) => update("autoplayDemos", e.target.checked)}
                 className="w-4 h-4 rounded text-orange-600 focus:ring-orange-500 accent-orange-600 shrink-0"
               />
             </label>
           </div>
         </div>
 
-        {/* Notifications & Reminders Card */}
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
             <div className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
@@ -149,7 +203,7 @@ export default function CustomerSettingsPage() {
             </div>
             <div>
               <h2 className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-wider">
-                Event Alerts & Communications
+                Event Alerts &amp; Communications
               </h2>
               <p className="text-[11px] text-slate-500">
                 Choose how and when to receive notifications during the expo.
@@ -157,8 +211,8 @@ export default function CustomerSettingsPage() {
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors">
+          <div className="divide-y divide-slate-100">
+            <label className="flex items-center justify-between gap-3 py-3 cursor-pointer">
               <div>
                 <span className="text-xs font-bold text-slate-900 block">Keynote Session Reminders</span>
                 <span className="text-[11px] text-slate-500 block mt-0.5">
@@ -167,13 +221,13 @@ export default function CustomerSettingsPage() {
               </div>
               <input
                 type="checkbox"
-                checked={sessionAlerts}
-                onChange={(e) => setSessionAlerts(e.target.checked)}
+                checked={preferences.sessionAlerts}
+                onChange={(e) => update("sessionAlerts", e.target.checked)}
                 className="w-4 h-4 rounded text-orange-600 focus:ring-orange-500 accent-orange-600 shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors">
+            <label className="flex items-center justify-between gap-3 py-3 cursor-pointer">
               <div>
                 <span className="text-xs font-bold text-slate-900 block">Exhibitor Chat Messages</span>
                 <span className="text-[11px] text-slate-500 block mt-0.5">
@@ -182,30 +236,29 @@ export default function CustomerSettingsPage() {
               </div>
               <input
                 type="checkbox"
-                checked={chatNotifications}
-                onChange={(e) => setChatNotifications(e.target.checked)}
+                checked={preferences.chatNotifications}
+                onChange={(e) => update("chatNotifications", e.target.checked)}
                 className="w-4 h-4 rounded text-orange-600 focus:ring-orange-500 accent-orange-600 shrink-0"
               />
             </label>
 
-            <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors">
+            <label className="flex items-center justify-between gap-3 py-3 cursor-pointer">
               <div>
-                <span className="text-xs font-bold text-slate-900 block">MCOM Rewards & Gift Quota Drops</span>
+                <span className="text-xs font-bold text-slate-900 block">MCOM Rewards &amp; Gift Quota Drops</span>
                 <span className="text-[11px] text-slate-500 block mt-0.5">
                   Get notified when live stages drop attendee bonus points.
                 </span>
               </div>
               <input
                 type="checkbox"
-                checked={rewardDropAlerts}
-                onChange={(e) => setRewardDropAlerts(e.target.checked)}
+                checked={preferences.rewardDropAlerts}
+                onChange={(e) => update("rewardDropAlerts", e.target.checked)}
                 className="w-4 h-4 rounded text-orange-600 focus:ring-orange-500 accent-orange-600 shrink-0"
               />
             </label>
           </div>
         </div>
 
-        {/* Security & Pass Devices Card */}
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
             <div className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
@@ -213,7 +266,7 @@ export default function CustomerSettingsPage() {
             </div>
             <div>
               <h2 className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-wider">
-                Security & Connected Pass Sessions
+                Security &amp; Connected Pass Sessions
               </h2>
               <p className="text-[11px] text-slate-500">
                 Single sign-on status and active digital passport devices.
@@ -222,27 +275,24 @@ export default function CustomerSettingsPage() {
           </div>
 
           <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 bg-slate-50 rounded-xl border border-slate-100 gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between py-3 border-b border-slate-100 gap-2">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-lg border border-slate-200 text-slate-500 flex items-center justify-center shrink-0">
                   <Smartphone className="w-4 h-4" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900">Current Web Session</span>
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold uppercase">
-                      Active
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500">Chrome on Linux • IP Verified</p>
+                  <div className="text-xs font-bold text-slate-900">Current Web Session</div>
+                  <p className="text-[11px] text-slate-500">
+                    {sessionEmail || "No session details available"}
+                  </p>
                 </div>
               </div>
-              <span className="text-[11px] font-bold text-slate-400 self-start sm:self-auto">
-                Logged in via CHS SSO
+              <span className="text-[11px] font-bold text-slate-400 self-start sm:self-auto whitespace-nowrap shrink-0">
+                {sessionEmail ? "Signed in" : "Not verified"}
               </span>
             </div>
 
-            <label className="flex items-center justify-between gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors">
+            <label className="flex items-center justify-between gap-3 py-3 cursor-pointer">
               <div>
                 <span className="text-xs font-bold text-slate-900 block">Auto-Lock Passport Code After Verification</span>
                 <span className="text-[11px] text-slate-500 block mt-0.5">
@@ -251,25 +301,24 @@ export default function CustomerSettingsPage() {
               </div>
               <input
                 type="checkbox"
-                checked={autoLockPassport}
-                onChange={(e) => setAutoLockPassport(e.target.checked)}
+                checked={preferences.autoLockPassport}
+                onChange={(e) => update("autoLockPassport", e.target.checked)}
                 className="w-4 h-4 rounded text-orange-600 focus:ring-orange-500 accent-orange-600 shrink-0"
               />
             </label>
           </div>
         </div>
 
-        {/* Save & Actions */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3 pt-2">
           <button
             type="submit"
-            className="w-full sm:w-auto px-6 py-2.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-xs active:scale-95"
+            disabled={isSaving}
+            className="w-full sm:w-auto px-6 py-2.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-xs active:scale-95 disabled:opacity-50"
           >
-            Save Account Settings
+            {isSaving ? "Saving..." : "Save Account Settings"}
           </button>
         </div>
       </form>
     </div>
   );
 }
-

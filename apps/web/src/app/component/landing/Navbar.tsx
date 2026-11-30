@@ -1,64 +1,66 @@
 "use client";
 
 import { useState, useEffect } from "react";
+
 import Link from "next/link";
 import { Calendar, ChevronDown, User, LogIn } from "lucide-react";
-import {
-  TICKER_EVENTS,
-  TickerEvent,
-  getStoredTickerEvents,
-  TICKER_EVENT
-} from "@/data/ticker";
-import { getStoredUser } from "@/lib/auth";
+import { toTickerEvent } from "@/data/ticker";
+import { formatEventDate } from "@/data/events";
+import type { ExpoApiEvent, PlatformItem } from "@/lib/api";
+import { getStoredUser, type ExpoUser } from "@/lib/auth";
+import { useApiResource } from "@/lib/useApiResource";
+import { usePlatformResource } from "@/lib/usePlatformResource";
 import ProfileDropdown from "@/app/component/ProfileDropdown";
+
+type TickerRecord = PlatformItem & Record<string, unknown>;
 
 export default function Navbar() {
   const [scrolled, setScrolled] = useState(false);
-  const [openDropdown, setOpenDropdown] = useState<string | null>(null);
-  const [nextEvent, setNextEvent] = useState({ season: "SPRING 2026", dates: "April 10-19, 2026" });
-  const [currentUser, setCurrentUser] = useState<any>(null);
-
-  const [tickerEvents, setTickerEvents] = useState<TickerEvent[]>(TICKER_EVENTS);
-
-  const seasonalEvents = tickerEvents.filter(e => e.isActive);
+  const [currentUser] = useState<ExpoUser | null>(() =>
+    typeof window !== "undefined" ? getStoredUser() : null
+  );
+  const { data: tickerRecords } = usePlatformResource<TickerRecord>("ticker", { isPublic: true });
+  const { data: eventTypeRecords } = usePlatformResource<PlatformItem>("event_type", { isPublic: true });
+  const { data: apiEvents } = useApiResource<ExpoApiEvent[]>("/event", undefined, false);
 
   useEffect(() => {
-    setCurrentUser(getStoredUser());
-    setTickerEvents(getStoredTickerEvents());
-    const syncTicker = () => setTickerEvents(getStoredTickerEvents());
-    window.addEventListener(TICKER_EVENT, syncTicker);
-    window.addEventListener("storage", syncTicker);
     const handleScroll = () => setScrolled(window.scrollY > 15);
     window.addEventListener("scroll", handleScroll);
-
-    const events = [
-      { season: "SPRING 2026", start: new Date("2026-04-10"), dates: "April 10-19, 2026" },
-      { season: "SUMMER 2026", start: new Date("2026-07-15"), dates: "July 15-24, 2026" },
-      { season: "AUTUMN 2026", start: new Date("2026-10-10"), dates: "October 10-19, 2026" },
-      { season: "WINTER 2026", start: new Date("2026-12-05"), dates: "December 5-14, 2026" },
-    ];
-
-    const now = new Date();
-    const upcoming = events.find(event => event.start > now) || events[0];
-    setNextEvent(upcoming);
-
-    return () => {
-      window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener(TICKER_EVENT, syncTicker);
-      window.removeEventListener("storage", syncTicker);
-    };
+    return () => window.removeEventListener("scroll", handleScroll);
   }, []);
+
+  const tickerEvents = (tickerRecords || []).map(toTickerEvent);
+  const seasonalEvents = tickerEvents.filter(e => e.isActive);
+  if (seasonalEvents.length === 0 && apiEvents) {
+    (apiEvents || [])
+      .filter(event => event.status === "PUBLISHED" || event.status === "ACTIVE")
+      .slice(0, 4)
+      .forEach(event => {
+        seasonalEvents.push({
+          id: event.id,
+          season: event.category || "EXPO",
+          dates: formatEventDate(event.startDate, event.endDate),
+          event: event.name,
+          color: "orange",
+          isActive: true,
+        });
+      });
+  }
+
+  const eventTypes = (eventTypeRecords || [])
+    .map(record => {
+      const value = record.name ?? record.title ?? record.key;
+      return typeof value === "string" && value.trim() ? value : "";
+    })
+    .filter(Boolean)
+    .map(name => ({ name, href: `/events/${encodeURIComponent(name)}` }));
 
   const navLinks = [
     { name: "Home", href: "/" },
     {
       name: "Events",
       href: "#",
-      dropdown: [
-        { name: "National", href: "/events/national" },
-        { name: "Platform-led", href: "/events/platform-led" },
-        { name: "Business-led", href: "/events/business-led" },
-      ],
+      dropdown: eventTypes.length > 0 ? eventTypes : [{ name: "All Events", href: "/tickets" }],
     },
     { name: "Exhibit & Partner", href: "/partnership" },
     { name: "Galleries", href: "/galleries" },
@@ -193,14 +195,19 @@ export default function Navbar() {
             <div className="hidden sm:flex items-center gap-2.5 shrink-0 border-r border-white/15 pr-5">
               <Calendar className="w-3.5 h-3.5 text-orange-400 animate-pulse" />
               <div className="flex flex-col">
-                <span className="font-extrabold text-[9px] uppercase tracking-wider text-orange-400 leading-none">2026</span>
-                <span className="font-bold text-[10px] uppercase tracking-wide text-white/60 leading-tight">Expo Season</span>
+                <span className="font-extrabold text-[9px] uppercase tracking-wider text-orange-400 leading-none">LIVE</span>
+                <span className="font-bold text-[10px] uppercase tracking-wide text-white/60 leading-tight">Expo Updates</span>
               </div>
             </div>
 
             {/* Ticker Scroll Content */}
             <div className="flex-1 overflow-hidden relative py-0.5">
               <div className="ticker-wrapper flex items-center">
+                {seasonalEvents.length === 0 && (
+                  <span className="text-[11px] font-medium text-white/60 uppercase tracking-wider">
+                    No announcements scheduled
+                  </span>
+                )}
                 {[...seasonalEvents, ...seasonalEvents, ...seasonalEvents].map((se, i) => (
                   <div key={i} className="ticker-item group">
                     <span className="font-bold text-xs sm:text-sm text-white group-hover:text-orange-400 transition-colors uppercase tracking-tight">{se.season}</span>

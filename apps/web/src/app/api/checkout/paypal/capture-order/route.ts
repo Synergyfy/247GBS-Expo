@@ -35,14 +35,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing orderId" }, { status: 400 });
     }
 
-    if (!PAYPAL_CLIENT_ID || !PAYPAL_CLIENT_SECRET || orderId.startsWith("PAYPAL_MOCK_")) {
-      return NextResponse.json({
-        verified: true,
-        status: "COMPLETED",
-        orderId,
-        payer: { email_address: "buyer-sandbox@247gbsexpo.com" },
-        sandbox: true,
-      });
+    if (!PAYPAL_CLIENT_ID || !PAYPAL_CLIENT_SECRET) {
+      return NextResponse.json(
+        { error: "PayPal verification is unavailable." },
+        { status: 503 }
+      );
     }
 
     const accessToken = await getPayPalAccessToken();

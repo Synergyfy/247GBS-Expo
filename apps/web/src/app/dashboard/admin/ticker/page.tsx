@@ -16,19 +16,48 @@ import {
   X
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import {
-  TICKER_EVENTS,
-  TickerEvent,
-  getStoredTickerEvents,
-  saveStoredTickerEvents
-} from "@/data/ticker";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+type TickerColor = "orange" | "emerald" | "blue" | "amber" | "cyan" | "purple" | "rose";
+
+interface TickerEvent {
+  id: string;
+  season: string;
+  event: string;
+  dates: string;
+  color: TickerColor;
+  isActive: boolean;
+}
+
+const TICKER_COLORS: TickerColor[] = ["orange", "emerald", "blue", "amber", "cyan", "purple", "rose"];
+
+const textValue = (value: unknown, fallback = "") =>
+  typeof value === "string" ? value : typeof value === "number" ? String(value) : fallback;
+
+const colorValue = (value: unknown): TickerColor =>
+  TICKER_COLORS.includes(value as TickerColor) ? (value as TickerColor) : "orange";
+
+const mapTickerItem = (item: PlatformItem): TickerEvent => ({
+  id: item.id,
+  season: textValue(item.season),
+  event: textValue(item.event ?? item.heading),
+  dates: textValue(item.dates, "TBD"),
+  color: colorValue(item.color),
+  isActive: item.isActive === true || textValue(item.isActive).toLowerCase() === "true",
+});
 
 export default function TickerSetupPage() {
-  const [events, setEvents] = useState<TickerEvent[]>(TICKER_EVENTS);
+  const tickerResource = usePlatformResource<PlatformItem>("ticker");
+  const [events, setEvents] = useState<TickerEvent[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    setEvents(getStoredTickerEvents());
-  }, []);
+    if (tickerResource.data) {
+      setEvents(tickerResource.data.map(mapTickerItem));
+    }
+  }, [tickerResource.data]);
+
   const [deleteTarget, setDeleteTarget] = useState<TickerEvent | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newTicker, setNewTicker] = useState({
@@ -41,8 +70,14 @@ export default function TickerSetupPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [showToast, setShowToast] = useState(false);
 
-  const handleUpdate = (id: string, field: keyof TickerEvent, value: any) => {
+  const reportError = (err: unknown) => {
+    setActionError(err instanceof Error ? err.message : "Ticker update failed");
+  };
+
+  const handleUpdate = (id: string, field: keyof TickerEvent, value: string | boolean) => {
+    setActionError(null);
     setEvents((prev) => prev.map((e) => (e.id === id ? { ...e, [field]: value } : e)));
+    tickerResource.update(id, { [field]: value }).catch(reportError);
   };
 
   const handleAdd = () => {
@@ -56,19 +91,22 @@ export default function TickerSetupPage() {
     setIsAddModalOpen(true);
   };
 
-  const handleConfirmAddTicker = (e: React.FormEvent) => {
+  const handleConfirmAddTicker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTicker.season.trim() || !newTicker.event.trim()) return;
-    const created: TickerEvent = {
-      id: Math.random().toString(36).substr(2, 9),
-      season: newTicker.season.trim().toUpperCase(),
-      dates: newTicker.dates.trim() || "TBD",
-      event: newTicker.event.trim(),
-      color: newTicker.color,
-      isActive: newTicker.isActive
-    };
-    setEvents((prev) => [...prev, created]);
-    setIsAddModalOpen(false);
+    setActionError(null);
+    try {
+      await tickerResource.create({
+        season: newTicker.season.trim().toUpperCase(),
+        event: newTicker.event.trim(),
+        dates: newTicker.dates.trim() || "TBD",
+        color: newTicker.color,
+        isActive: newTicker.isActive,
+      });
+      setIsAddModalOpen(false);
+    } catch (err) {
+      reportError(err);
+    }
   };
 
   const handleDelete = (id: string) => {
@@ -76,20 +114,29 @@ export default function TickerSetupPage() {
     if (target) setDeleteTarget(target);
   };
 
-  const confirmDeleteTicker = () => {
+  const confirmDeleteTicker = async () => {
     if (!deleteTarget) return;
-    setEvents(events.filter((e) => e.id !== deleteTarget.id));
-    setDeleteTarget(null);
+    setActionError(null);
+    try {
+      await tickerResource.remove(deleteTarget.id);
+      setDeleteTarget(null);
+    } catch (err) {
+      reportError(err);
+    }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    setActionError(null);
     setIsSaving(true);
-    saveStoredTickerEvents(events);
-    setTimeout(() => {
-      setIsSaving(false);
+    try {
+      await tickerResource.reload();
       setShowToast(true);
       setTimeout(() => setShowToast(false), 3000);
-    }, 350);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -124,10 +171,16 @@ export default function TickerSetupPage() {
             ) : (
               <Save className="w-4 h-4" />
             )}
-            <span>{isSaving ? "Deploying..." : "Deploy to Live"}</span>
+            <span>{isSaving ? "Syncing..." : "Sync"}</span>
           </button>
         </div>
       </div>
+
+      {(tickerResource.error || actionError) && (
+        <div className="rounded-xl border border-red-100 bg-white px-4 py-2.5 text-[11px] font-bold text-red-600">
+          {tickerResource.error || actionError}
+        </div>
+      )}
 
       {/* Live Preview Banner (Placed at top for instant mobile visibility) */}
       <div className="bg-slate-950 rounded-2xl sm:rounded-3xl p-4 sm:p-5 overflow-hidden border border-slate-800 shadow-lg">
@@ -147,22 +200,26 @@ export default function TickerSetupPage() {
           </div>
 
           <div className="flex-1 bg-white/5 border border-white/10 rounded-xl py-2 px-3 overflow-hidden">
-            <div className="flex items-center gap-8 animate-scroll whitespace-nowrap">
-              {events
-                .filter((e) => e.isActive)
-                .map((e, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <span className="font-black text-xs text-white uppercase tracking-tight">
-                      {e.season}
-                    </span>
-                    <div className="flex items-center gap-1.5 bg-white/10 px-2.5 py-0.5 rounded-full">
-                      <span className="text-[10px] font-black text-orange-400">{e.dates}</span>
-                      <span className="w-1 h-1 bg-white/30 rounded-full" />
-                      <span className="text-[10px] font-bold text-white/75">{e.event}</span>
+            {events.some((e) => e.isActive) ? (
+              <div className="flex items-center gap-8 animate-scroll whitespace-nowrap">
+                {events
+                  .filter((e) => e.isActive)
+                  .map((e, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <span className="font-black text-xs text-white uppercase tracking-tight">
+                        {e.season}
+                      </span>
+                      <div className="flex items-center gap-1.5 bg-white/10 px-2.5 py-0.5 rounded-full">
+                        <span className="text-[10px] font-black text-orange-400">{e.dates}</span>
+                        <span className="w-1 h-1 bg-white/30 rounded-full" />
+                        <span className="text-[10px] font-bold text-white/75">{e.event}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
-            </div>
+                  ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400 text-center py-1">No active ticker items</p>
+            )}
           </div>
         </div>
         <style jsx>{`
@@ -304,7 +361,7 @@ export default function TickerSetupPage() {
             className="fixed bottom-20 lg:bottom-8 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 border border-white/10 text-xs font-bold whitespace-nowrap"
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Ticker Configuration Deployed to Live!</span>
+            <span>Ticker synced with live configuration.</span>
           </motion.div>
         )}
       </AnimatePresence>

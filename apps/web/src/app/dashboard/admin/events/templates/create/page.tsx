@@ -19,16 +19,57 @@ import {
   X
 } from "lucide-react";
 import Tooltip from "@/app/component/Tooltip";
-import {
-  GlobalTicketTemplate,
-  getStoredTicketTemplates,
-  saveStoredTicketTemplates
-} from "@/data/ticketTemplates";
+import { type PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+interface GlobalTicketTemplate {
+  id: string;
+  name: string;
+  access: string;
+  minPrice: number;
+  maxPrice: number;
+  isGiftOnly?: boolean;
+  priceRange: string;
+  status: "Active" | "Draft" | string;
+  commission?: string;
+  description?: string;
+}
+
+function recordText(item: PlatformItem, keys: string[], fallback = ""): string {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number") return String(value);
+  }
+  return fallback;
+}
+
+function recordNumber(item: PlatformItem, keys: string[], fallback = 0): number {
+  for (const key of keys) {
+    const value = item[key];
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallback;
+}
+
+const DEFAULT_ACCESS_OPTIONS = [
+  "General",
+  "Full Hall + Lounge",
+  "Specific Booth",
+  "Keynote & Workshop Only",
+  "VIP All-Access Pass"
+];
 
 export default function CreateTicketTemplatePage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const editId = searchParams?.get("edit");
+  const templatesResource = usePlatformResource<PlatformItem>("ticket_template");
+  const accessLevelsResource = usePlatformResource<PlatformItem>("ticket_access_level");
 
   const [name, setName] = useState("");
   const [access, setAccess] = useState("General");
@@ -38,64 +79,43 @@ export default function CreateTicketTemplatePage() {
   const [commission, setCommission] = useState("10% Platform Split");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<"Active" | "Draft">("Active");
-
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-
-  useEffect(() => {
-    if (editId) {
-      const stored = getStoredTicketTemplates();
-      const existing = stored.find((t) => t.id === editId);
-      if (existing) {
-        setName(existing.name);
-        setAccess(existing.access);
-        setIsGiftOnly(Boolean(existing.isGiftOnly));
-        setMinPrice(existing.minPrice);
-        setMaxPrice(existing.maxPrice);
-        setCommission(existing.commission || "10% Platform Split");
-        setDescription(existing.description || "");
-        setStatus(existing.status === "Draft" ? "Draft" : "Active");
-      }
-    }
-  }, [editId]);
-
-  const ACCESS_LEVELS_KEY = "expo_ticket_access_levels_v1";
-  const DEFAULT_ACCESS_OPTIONS = [
-    "General",
-    "Full Hall + Lounge",
-    "Specific Booth",
-    "Keynote & Workshop Only",
-    "VIP All-Access Pass"
-  ];
-
-  const [accessOptions, setAccessOptions] = useState<string[]>(DEFAULT_ACCESS_OPTIONS);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [showNewLevelInput, setShowNewLevelInput] = useState(false);
   const [newLevelName, setNewLevelName] = useState("");
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(ACCESS_LEVELS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as string[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setAccessOptions(parsed);
-        }
-      }
-    } catch {
-      // keep defaults
-    }
-  }, []);
+  const accessOptionsFromApi = (accessLevelsResource.data ?? [])
+    .map((item) => recordText(item, ["name", "label", "value", "key"], ""))
+    .filter(Boolean);
+  const accessOptions = accessOptionsFromApi.length > 0 ? accessOptionsFromApi : DEFAULT_ACCESS_OPTIONS;
 
-  const handleAddAccessLevel = () => {
+  useEffect(() => {
+    if (!editId || !templatesResource.data) return;
+    const existing = templatesResource.data.find((item) => item.id === editId);
+    if (!existing) return;
+    setName(recordText(existing, ["name", "title"], ""));
+    setAccess(recordText(existing, ["access"], "General"));
+    setIsGiftOnly(existing.isGiftOnly === true);
+    setMinPrice(recordNumber(existing, ["minPrice"], 0));
+    setMaxPrice(recordNumber(existing, ["maxPrice"], 0));
+    setCommission(recordText(existing, ["commission"], "10% Platform Split"));
+    setDescription(recordText(existing, ["description"], ""));
+    setStatus(
+      recordText(existing, ["templateStatus", "statusText"], "Active") === "Draft" ? "Draft" : "Active"
+    );
+  }, [editId, templatesResource.data]);
+
+  const handleAddAccessLevel = async () => {
     const trimmed = newLevelName.trim();
     if (!trimmed) return;
+    setSubmitError(null);
     if (!accessOptions.some((o) => o.toLowerCase() === trimmed.toLowerCase())) {
-      const next = [...accessOptions, trimmed];
-      setAccessOptions(next);
       try {
-        localStorage.setItem(ACCESS_LEVELS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage errors
+        await accessLevelsResource.create({ name: trimmed });
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : "Unable to add access level");
+        return;
       }
     }
     setAccess(trimmed);
@@ -103,59 +123,41 @@ export default function CreateTicketTemplatePage() {
     setShowNewLevelInput(false);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
 
     setIsSubmitting(true);
-
+    setSubmitError(null);
     const priceRange = isGiftOnly ? "GIFT ONLY" : `£${minPrice} - £${maxPrice}`;
+    const payload = {
+      name: trimmed,
+      access,
+      minPrice,
+      maxPrice,
+      isGiftOnly,
+      priceRange,
+      templateStatus: status,
+      commission,
+      description
+    };
 
-    setTimeout(() => {
-      const stored = getStoredTicketTemplates();
-
+    try {
       if (editId) {
-        // Update existing template
-        const updated = stored.map((t) =>
-          t.id === editId
-            ? {
-                ...t,
-                name: trimmed,
-                access,
-                minPrice,
-                maxPrice,
-                isGiftOnly,
-                priceRange,
-                status,
-                commission,
-                description
-              }
-            : t
-        );
-        saveStoredTicketTemplates(updated);
+        await templatesResource.update(editId, payload);
       } else {
-        // Create new template
-        const newTemplate: GlobalTicketTemplate = {
-          id: `tpl_${Date.now()}`,
-          name: trimmed,
-          access,
-          minPrice,
-          maxPrice,
-          isGiftOnly,
-          priceRange,
-          status,
-          commission,
-          description
-        };
-        saveStoredTicketTemplates([...stored, newTemplate]);
+        await templatesResource.create(payload);
       }
-
       setSubmitted(true);
       setTimeout(() => {
         router.push("/dashboard/admin/events/templates");
       }, 700);
-    }, 400);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Unable to save template");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -174,6 +176,7 @@ export default function CreateTicketTemplatePage() {
         <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
           Establish price boundaries, access tiers, and platform revenue splits for platform and partner events.
         </p>
+        {submitError && <p className="text-[11px] font-medium text-red-600 mt-1">{submitError}</p>}
       </div>
 
       {submitted ? (

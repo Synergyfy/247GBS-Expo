@@ -7,66 +7,79 @@ import {
     ShoppingBag,
     Ticket,
     Link2,
-    Gift,
-    ArrowUpRight,
     ChevronDown,
 } from "lucide-react";
+import { useApiResource } from "@/lib/useApiResource";
+import ResourceState, { recordText } from "../_components/resource-state";
+
+interface BusinessEventItem {
+    id: string;
+    title: string;
+}
+
+interface BusinessEventsResponse {
+    events: BusinessEventItem[];
+}
+
+interface SalesStats {
+    channelRevenue?: number;
+    directTraffic?: string;
+    conversionRate?: string;
+}
+
+interface SalesChannel {
+    id: string;
+    name: string;
+    status: string;
+    sales: string;
+    visitors: string;
+}
 
 export default function SalesAndPromotionsHubPage() {
     const [showAttributionInfo, setShowAttributionInfo] = useState(false);
-
-    const channels = [
-        {
-            name: "MCOM Mall Direct Booth Links",
-            type: "Product Catalog Checkout",
-            conversions: "184 Orders",
-            revenue: "£14,820",
-            growth: "+24% vs last month",
-            status: "Synced",
-            href: "/dashboard/business/products",
-        },
-        {
-            name: "Referral & Pass Assignment Links",
-            type: "Ticket & Guest Invite Links",
-            conversions: "312 Passes",
-            revenue: "£7,800",
-            growth: "+18% conversion",
-            status: "Active",
-            href: "/dashboard/business/sales/links",
-        },
-    ];
+    const eventsResource = useApiResource<BusinessEventsResponse>("/dashboard/business/events");
+    const firstEventId = eventsResource.data?.events?.[0]?.id ?? "";
+    const statsResource = useApiResource<SalesStats>(
+        firstEventId ? `/dashboard/business/sales/stats?eventId=${encodeURIComponent(firstEventId)}` : null,
+    );
+    const channelsResource = useApiResource<SalesChannel[]>(
+        firstEventId ? `/dashboard/business/sales/channels?eventId=${encodeURIComponent(firstEventId)}` : null,
+    );
+    const channels = channelsResource.data ?? [];
 
     return (
         <div className="space-y-5 pb-12">
-            {/* Compact Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200/80">
                 <div>
                     <h1 className="text-sm sm:text-base lg:text-lg font-extrabold text-slate-900 tracking-tight uppercase">
-                        Sales & Referral Performance
+                        Sales &amp; Referral Performance
                     </h1>
                     <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
                         Track MCOM Mall product conversions, ticket referral links, and booth performance.
                     </p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                    <Link
-                        href="/dashboard/business/sales/links"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-orange-600 text-white rounded-lg text-[11px] font-bold uppercase tracking-wider hover:bg-orange-700 transition-all shadow-sm"
-                    >
-                        <Link2 className="w-3.5 h-3.5" /> Ticket & Referral Links
-                    </Link>
-                </div>
+                <Link
+                    href="/dashboard/business/sales/links"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-orange-600 text-white rounded-lg text-[11px] font-bold uppercase tracking-wider hover:bg-orange-700 transition-all shadow-sm whitespace-nowrap shrink-0"
+                >
+                    <Link2 className="w-3.5 h-3.5" /> Links
+                </Link>
             </div>
 
-            {/* Horizontal-Scroll KPI Strip */}
+            {(eventsResource.error || statsResource.error || channelsResource.error) && (
+                <div className="bg-white rounded-xl border border-red-100 px-4 py-3 text-xs font-medium text-red-600">
+                    {eventsResource.error || statsResource.error || channelsResource.error}
+                </div>
+            )}
+
             <div>
                 <div className="flex lg:grid lg:grid-cols-4 gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
                     {[
-                        { label: "Total Gross Sales", value: "£26,070", sub: "MCOM Mall + Event Passes", icon: TrendingUp, color: "text-emerald-600" },
-                        { label: "MCOM Mall Orders", value: "184", sub: "Via 'Buy Now' links", icon: ShoppingBag, color: "text-orange-600" },
-                        { label: "Referral Passes", value: "312", sub: "Via tracked invite links", icon: Ticket, color: "text-blue-600" },
-                        { label: "MCOM Reward Claims", value: "96", sub: "Loyalty & gift passes", icon: Gift, color: "text-purple-600" },
+                        { label: "Channel Revenue", value: `£${statsResource.data?.channelRevenue?.toLocaleString() ?? 0}`, sub: "Picked-up orders", icon: TrendingUp, color: "text-emerald-600" },
+                        { label: "Direct Traffic", value: recordText(statsResource.data ?? {}, ["directTraffic"], "0%"), sub: "Outside marketplace", icon: ShoppingBag, color: "text-orange-600" },
+                        { label: "Conversion Rate", value: recordText(statsResource.data ?? {}, ["conversionRate"], "0%"), sub: "Visitors to orders", icon: Ticket, color: "text-blue-600" },
+                        { label: "Active Channels", value: String(channels.length), sub: "Tracked sales channels", icon: Link2, color: "text-purple-600" },
                     ].map((stat, i) => (
                         <div
                             key={i}
@@ -79,7 +92,7 @@ export default function SalesAndPromotionsHubPage() {
                                 <stat.icon className={`w-3.5 h-3.5 shrink-0 ${stat.color}`} />
                             </div>
                             <p className="text-base sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                                {stat.value}
+                                {statsResource.loading ? "..." : stat.value}
                             </p>
                             <p className="text-[10px] text-slate-500 font-medium mt-0.5 truncate">{stat.sub}</p>
                         </div>
@@ -92,54 +105,45 @@ export default function SalesAndPromotionsHubPage() {
                 </div>
             </div>
 
-            {/* Clean 3-Line Channel Performance List */}
             <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm divide-y divide-slate-100">
-                <div className="p-3.5 sm:p-4 flex items-center justify-between">
+                <div className="p-3.5 sm:p-4 flex items-center justify-between gap-2">
                     <h2 className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-wider">
                         Active Conversion Channels
                     </h2>
-                    <span className="text-[11px] font-bold text-emerald-600">Real-Time Attribution</span>
+                    <span className="text-[11px] font-bold text-slate-400 whitespace-nowrap shrink-0">{channels.length} channels</span>
                 </div>
 
-                {channels.map((ch, idx) => (
-                    <div
-                        key={idx}
-                        className="p-3.5 sm:p-4 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                        <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-center justify-between sm:justify-start gap-2 text-[10px] font-bold uppercase tracking-wider">
-                                <div className="flex items-center gap-1.5 truncate">
-                                    <span className="text-orange-600">{ch.type}</span>
-                                    <span className="text-slate-300">•</span>
-                                    <span className="text-slate-500">{ch.growth}</span>
+                <ResourceState
+                    loading={channelsResource.loading}
+                    error={channelsResource.error}
+                    empty={channels.length === 0}
+                    emptyText="No conversion channels recorded"
+                >
+                    {channels.map((ch) => (
+                        <div
+                            key={ch.id}
+                            className="p-3.5 sm:p-4 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                            <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center justify-between sm:justify-start gap-2 text-[10px] font-bold uppercase tracking-wider">
+                                    <div className="flex items-center gap-1.5 truncate">
+                                        <span className="text-orange-600">{ch.name}</span>
+                                        <span className="text-slate-300">•</span>
+                                        <span className="text-slate-500">{ch.visitors} visitors</span>
+                                    </div>
+                                    <span className="text-emerald-600 shrink-0">{ch.status}</span>
                                 </div>
-                                <span className="text-emerald-600 shrink-0">{ch.status}</span>
-                            </div>
-
-                            <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">{ch.name}</p>
-
-                            <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                                <span>
-                                    Volume: <strong className="text-slate-900">{ch.conversions}</strong>
-                                </span>
-                                <span className="text-slate-300">•</span>
-                                <span>
-                                    Attributed Revenue: <strong className="text-emerald-600">{ch.revenue}</strong>
-                                </span>
+                                <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                                    <span>
+                                        Sales: <strong className="text-emerald-600">{ch.sales}</strong>
+                                    </span>
+                                </div>
                             </div>
                         </div>
-
-                        <Link
-                            href={ch.href}
-                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-bold uppercase tracking-wider hover:bg-orange-600 transition-colors shrink-0"
-                        >
-                            Open Channel <ArrowUpRight className="w-3.5 h-3.5" />
-                        </Link>
-                    </div>
-                ))}
+                    ))}
+                </ResourceState>
             </div>
 
-            {/* Collapsible Attribution Info */}
             <div className="bg-slate-900 text-white rounded-xl overflow-hidden border border-slate-800">
                 <button
                     onClick={() => setShowAttributionInfo(!showAttributionInfo)}
@@ -147,14 +151,14 @@ export default function SalesAndPromotionsHubPage() {
                 >
                     <div>
                         <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider">
-                            Unified MCOM Mall & Ticket Referral Attribution
+                            Unified MCOM Mall &amp; Ticket Referral Attribution
                         </h3>
                         <p className="text-[11px] text-slate-400">
                             How product clicks, ticket invites, and MCOM Rewards sync to your revenue ledger.
                         </p>
                     </div>
                     <ChevronDown
-                        className={`w-4 h-4 text-slate-400 transition-transform ${
+                        className={`w-4 h-4 text-slate-400 transition-transform shrink-0 ${
                             showAttributionInfo ? "rotate-180" : ""
                         }`}
                     />

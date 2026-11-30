@@ -13,9 +13,13 @@ import {
 import Link from "next/link";
 import Navbar from "@/app/component/landing/Navbar";
 import Footer from "@/app/component/landing/Footer";
-import { NEWS_ITEMS } from "@/data/news";
-import { Suspense, useState, useEffect } from "react";
+import { toNewsItem } from "@/data/news";
+import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+type NewsRecord = PlatformItem & Record<string, unknown>;
 
 function NewsContent() {
   const searchParams = useSearchParams();
@@ -23,13 +27,10 @@ function NewsContent() {
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [subscribed, setSubscribed] = useState(false);
+  const { data: records, error, loading } = usePlatformResource<NewsRecord>("news", { isPublic: true });
 
-  useEffect(() => {
-    const q = searchParams.get("q") || searchParams.get("search");
-    if (q !== null && q !== undefined) setSearchTerm(q);
-  }, [searchParams]);
-
-  const filteredNews = NEWS_ITEMS.filter(item => 
+  const newsItems = (records || []).map(toNewsItem);
+  const filteredNews = newsItems.filter(item =>
     item.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
     item.category.toLowerCase().includes(searchTerm.toLowerCase())
   );
@@ -84,6 +85,11 @@ function NewsContent() {
       {/* High-Density News Grid */}
       <section className="py-6 sm:py-14">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          {loading && <p className="mb-4 text-xs font-bold text-slate-500">Loading articles...</p>}
+          {error && <p className="mb-4 text-xs font-bold text-red-600">Unable to load articles: {error}</p>}
+          {!loading && !error && newsItems.length === 0 && (
+            <p className="mb-4 text-xs font-bold text-slate-500">No articles published yet.</p>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
             {filteredNews.map((item, i) => (
               <motion.div
@@ -99,7 +105,7 @@ function NewsContent() {
                 >
                   <div className="relative h-32 sm:h-44 rounded-xl overflow-hidden mb-3 bg-slate-900">
                     <img
-                      src={item.image}
+                      src={item.image || "https://images.unsplash.com/photo-1499750310107-5fef28a66643?q=80&w=800&auto=format&fit=crop"}
                       alt={item.title}
                       className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
                       loading="lazy"

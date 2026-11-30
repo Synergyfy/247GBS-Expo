@@ -1,151 +1,85 @@
-export const events = [
-    { 
-      id: "spring2026", 
-      name: "Global Innovation Fair (Spring 2026)", 
-      date: "April 10-19, 2026", 
-      location: "Virtual Main Hall", 
-      category: "Technology", 
-      type: "national",
-      image: "bg-blue-100",
-      fullImage: "https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&q=80&w=1000",
-      description: "The world's premier digital innovation showcase. Experience cutting-edge tech, AI demonstrations, and keynote speeches from industry leaders.",
-      benefits: ["Access to 500+ Booths", "Live Keynotes", "Networking Lounge"],
-      rating: 4.8,
-      reviews: 124,
-      videoUrl: "#",
-      organizer: "TechGlobal Inc."
-    },
-    { 
-      id: "summer2026", 
-      name: "Summer Trade Carnival", 
-      date: "July 15-24, 2026", 
-      location: "Expo Center Alpha", 
-      category: "Trade", 
-      type: "platform-led",
-      image: "bg-orange-100",
-      fullImage: "https://images.unsplash.com/photo-1556761175-5973dc0f32e7?auto=format&fit=crop&q=80&w=1000",
-      description: "A vibrant marketplace for global traders. Source products, meet suppliers, and explore new market trends in a festive digital environment.",
-      benefits: ["Direct Supplier Chat", "Wholesale Deals", "Export Workshops"],
-      rating: 4.5,
-      reviews: 89,
-      videoUrl: "#",
-      organizer: "World Trade Org"
-    },
-    { 
-      id: "techsummit", 
-      name: "Future Tech Summit", 
-      date: "Aug 05-08, 2026", 
-      location: "Innovation Hub", 
-      category: "Technology", 
-      type: "business-led",
-      image: "bg-purple-100",
-      fullImage: "https://images.unsplash.com/photo-1505373877841-8d25f7d46678?auto=format&fit=crop&q=80&w=1000",
-      description: "Deep dive into the future of humanity and technology. Workshops on quantum computing, biotech, and space exploration.",
-      benefits: ["Certified Workshops", "Expert Q&A", "Digital Courseware"],
-      rating: 4.9,
-      reviews: 210,
-      videoUrl: "#",
-      organizer: "Future Minds"
-    },
-    { 
-      id: "creative", 
-      name: "Digital Arts Expo", 
-      date: "Sep 12-14, 2026", 
-      location: "Creative Quarter", 
-      category: "Art", 
-      type: "platform-led",
-      image: "bg-pink-100",
-      fullImage: "https://images.unsplash.com/photo-1550684848-fac1c5b4e853?auto=format&fit=crop&q=80&w=1000",
-      description: "Celebrating digital creativity. NFT galleries, 3D art showcases, and live digital painting sessions.",
-      benefits: ["NFT Drops", "Artist Meetups", "Creative Tools Demo"],
-      rating: 4.7,
-      reviews: 56,
-      videoUrl: "#",
-      organizer: "ArtBlock"
-    },
-    { 
-      id: "health", 
-      name: "Global Health Symposium", 
-      date: "Oct 20-22, 2026", 
-      location: "Health Wing", 
-      category: "Health", 
-      type: "business-led",
-      image: "bg-green-100",
-      fullImage: "https://images.unsplash.com/photo-1505373877841-8d25f7d46678?auto=format&fit=crop&q=80&w=1000",
-      description: "Connecting global health professionals. Discussions on longevity, digital health records, and telemedicine.",
-      benefits: ["CME Credits", "Expert Panels", "Health Tech Showcase"],
-      rating: 4.6,
-      reviews: 78,
-      videoUrl: "#",
-      organizer: "Global Health Alliance"
-    },
-    { 
-      id: "green", 
-      name: "Sustainable Energy Conclave", 
-      date: "Nov 15-18, 2026", 
-      location: "Eco Center", 
-      category: "Environment", 
-      type: "national",
-      image: "bg-teal-100",
-      fullImage: "https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&q=80&w=1000",
-      description: "Driving the green transition. Focused on renewable energy, carbon capture, and sustainable urban design.",
-      benefits: ["Investor Networking", "Policy Briefings", "Green Tech Demos"],
-      rating: 4.8,
-      reviews: 95,
-      videoUrl: "#",
-      organizer: "EcoVision"
-    },
-    { 
-      id: "fintech", 
-      name: "Global Fintech Summit", 
-      date: "Dec 01-03, 2026", 
-      location: "Financial District", 
-      category: "Finance", 
-      type: "business-led",
-      image: "bg-indigo-100",
-      fullImage: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&q=80&w=1000",
-      description: "Exploring the future of money. Blockchain, decentralized finance, and the next generation of banking.",
-      benefits: ["Investor Pitches", "Regulation Updates", "Fintech Demos"],
-      rating: 4.7,
-      reviews: 112,
-      videoUrl: "#",
-      organizer: "Finance Forward"
-    },
-    { 
-      id: "retail", 
-      name: "Future of Retail Expo", 
-      date: "Jan 12-15, 2027", 
-      location: "Commerce Hub", 
-      category: "Retail", 
-      type: "platform-led",
-      image: "bg-rose-100",
-      fullImage: "https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&q=80&w=1000",
-      description: "Transforming the shopping experience. AR/VR in retail, omnichannel strategies, and consumer behavior analysis.",
-      benefits: ["Retail Tech Demos", "Supply Chain Insights", "Brand Strategy"],
-      rating: 4.6,
-      reviews: 84,
-      videoUrl: "#",
-      organizer: "Retail Innovators"
-    },
-    { 
-      id: "education", 
-      name: "EdTech World Congress", 
-      date: "Feb 20-22, 2027", 
-      location: "Learning Lab", 
-      category: "Education", 
-      type: "national",
-      image: "bg-amber-100",
-      fullImage: "https://images.unsplash.com/photo-1511578314322-379afb476865?auto=format&fit=crop&q=80&w=1000",
-      description: "The future of learning. AI in education, virtual classrooms, and lifelong learning platforms.",
-      benefits: ["Teacher Workshops", "Curriculum Design", "EdTech Startup Showcase"],
-      rating: 4.8,
-      reviews: 136,
-      videoUrl: "#",
-      organizer: "Learning Network"
-    },
-  ];
+import type { ExpoApiEvent } from "@/lib/api";
 
-export const eventTypeInfo = {
+export interface PublicEvent {
+  id: string;
+  name: string;
+  date: string;
+  location: string;
+  category: string;
+  type: string;
+  image: string;
+  fullImage: string;
+  description: string;
+  benefits: string[];
+  rating: number;
+  reviews: number;
+  videoUrl: string;
+  organizer: string;
+  price: number;
+  capacity: number;
+  tierId?: string;
+}
+
+interface LegacyEvent extends PublicEvent {
+  type: "national" | "platform-led" | "business-led";
+}
+
+export const events: LegacyEvent[] = [];
+
+function formatDate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatEventDate(startDate?: string | null, endDate?: string | null): string {
+  const start = formatDate(startDate);
+  if (!start) return "Dates TBC";
+  const end = formatDate(endDate);
+  const month = new Intl.DateTimeFormat("en-GB", { month: "long" }).format(start);
+  const year = start.getFullYear();
+  const startDay = start.getDate();
+
+  if (!end) return `${month} ${startDay}, ${year}`;
+  if (end.getFullYear() !== year || end.getMonth() !== start.getMonth()) {
+    const endMonth = new Intl.DateTimeFormat("en-GB", { month: "long" }).format(end);
+    return `${month} ${startDay} - ${endMonth} ${end.getDate()}, ${end.getFullYear()}`;
+  }
+  return `${month} ${startDay}-${end.getDate()}, ${year}`;
+}
+
+export function toPublicEvent(event: ExpoApiEvent): PublicEvent {
+  const price = Number(event.price);
+  return {
+    id: event.id,
+    name: event.name,
+    date: formatEventDate(event.startDate, event.endDate),
+    location: event.location || "Virtual Main Hall",
+    category: event.category || "Event",
+    type: event.type || "general",
+    image: "bg-slate-100",
+    fullImage: event.fullImage || "",
+    description: event.description || "",
+    benefits: Array.isArray(event.benefits) ? event.benefits : [],
+    rating: Number(event.rating) || 0,
+    reviews: Number(event.reviews) || 0,
+    videoUrl: event.videoUrl || "",
+    organizer: event.organizer || "247GBS",
+    price: Number.isFinite(price) ? price : 0,
+    capacity: Number(event.capacity) || 0,
+    tierId: event.ticketTiers?.[0]?.id,
+  };
+}
+
+interface EventTypeInfo {
+  title: string;
+  subtitle: string;
+  description: string;
+  characteristics: string[];
+  examples: string[];
+}
+
+export const eventTypeInfo: Record<LegacyEvent["type"], EventTypeInfo> = {
   national: {
     title: "National Digital Expo",
     subtitle: "Seasonal Flagship Events",
@@ -157,7 +91,7 @@ export const eventTypeInfo = {
       "Central marketing focus",
       "Managed by platform"
     ],
-    examples: ["Spring Digital Expo", "Summer MCOM Expo", "Winter Commerce Festival"]
+    examples: []
   },
   "platform-led": {
     title: "Platform-Led Events",
@@ -169,7 +103,7 @@ export const eventTypeInfo = {
       "Free or premium access",
       "Training-focused"
     ],
-    examples: ["Seller onboarding workshops", "Live product demos", "Marketing masterclasses"]
+    examples: []
   },
   "business-led": {
     title: "Business-Led Events",
@@ -181,6 +115,27 @@ export const eventTypeInfo = {
       "Brand-specific",
       "Revenue-generating"
     ],
-    examples: ["Product launches", "Flash sales", "Brand showcases", "Live selling sessions"]
+    examples: []
   }
 };
+
+export function getEventTypeInfo(type: string): EventTypeInfo | null {
+  if (type === "national" || type === "platform-led" || type === "business-led") {
+    return eventTypeInfo[type];
+  }
+
+  const label = type
+    .split(/[-_]/)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+
+  if (!label.trim()) return null;
+
+  return {
+    title: `${label} Events`,
+    subtitle: "Platform Events",
+    description: `Explore ${label.toLowerCase()} sessions published by event organizers across the 247GBS digital expo.`,
+    characteristics: [],
+    examples: [],
+  };
+}

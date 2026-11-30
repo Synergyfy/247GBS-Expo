@@ -9,7 +9,6 @@ import {
     Flashlight,
     AlertCircle,
     CheckCircle2,
-    Sparkles,
 } from "lucide-react";
 import jsQR from "@/lib/jsQR";
 
@@ -106,7 +105,7 @@ export default function QRScannerModal({ isOpen, onClose, onScan }: QRScannerMod
         setScannedFeedback(null);
 
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            setCameraError("Camera API is not supported in this browser environment. You can upload an image or select a sample pass.");
+            setCameraError("Camera API is not supported in this browser environment. You can upload a QR image.");
             return;
         }
 
@@ -143,7 +142,7 @@ export default function QRScannerModal({ isOpen, onClose, onScan }: QRScannerMod
             if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") {
                 setCameraError("Camera permission was denied. Please allow camera access in your browser or upload a QR image.");
             } else if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
-                setCameraError("No camera device was detected. You can upload a QR image or select a preset pass.");
+                setCameraError("No camera device was detected. You can upload a QR image.");
             } else {
                 setCameraError("Unable to access camera: " + (error.message || "Unknown error"));
             }
@@ -441,8 +440,7 @@ export default function QRScannerModal({ isOpen, onClose, onScan }: QRScannerMod
                         )}
                     </div>
 
-                    {/* Quick Image Upload & Presets Strip */}
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-2 pt-1">
                         <input
                             ref={fileInputRef}
                             type="file"
@@ -457,31 +455,9 @@ export default function QRScannerModal({ isOpen, onClose, onScan }: QRScannerMod
                         >
                             <Upload className="w-3.5 h-3.5" /> Upload QR Image
                         </button>
-
-                        <div className="flex items-center gap-1 text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">
-                            <Sparkles className="w-3 h-3 text-orange-600 shrink-0" />
-                            <span className="truncate">Sample Passes:</span>
-                        </div>
-                    </div>
-
-                    {/* Preset Pass Selector Chips — Horizontal Scroll */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 -mx-1 px-1">
-                        {[
-                            { code: "PASS-2026-8841", label: "VIP Pass", color: "bg-orange-50 text-orange-700 border-orange-200" },
-                            { code: "PASS-2026-7719", label: "MCOM Reward", color: "bg-purple-50 text-purple-700 border-purple-200" },
-                            { code: "PASS-2026-5530", label: "Standard Day", color: "bg-blue-50 text-blue-700 border-blue-200" },
-                            { code: "GBX-88219-X22", label: "Season Pass", color: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-                            { code: "PASS-2026-1029", label: "Expired Pass", color: "bg-red-50 text-red-700 border-red-200" },
-                        ].map((preset) => (
-                            <button
-                                key={preset.code}
-                                type="button"
-                                onClick={() => handleSuccessCode(preset.code)}
-                                className={`shrink-0 px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-bold border transition-all hover:scale-102 cursor-pointer whitespace-nowrap ${preset.color}`}
-                            >
-                                {preset.label}
-                            </button>
-                        ))}
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">
+                            No passes available
+                        </span>
                     </div>
                 </div>
             </div>

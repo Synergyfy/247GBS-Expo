@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Plus,
   Search,
@@ -13,16 +13,58 @@ import {
   Briefcase
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { PASS_PLANS, PassPlan } from "@/data/passes";
+import type { PlatformItem } from "@/lib/api";
+import { usePlatformResource } from "@/lib/usePlatformResource";
+
+type PassType = "visitor" | "business";
+
+interface PassPlan {
+  id: string;
+  name: string;
+  price: number;
+  description: string;
+  features: string[];
+  popular: boolean;
+  type: PassType;
+}
+
+const textValue = (value: unknown, fallback = "") =>
+  typeof value === "string" ? value : typeof value === "number" ? String(value) : fallback;
+
+const stringArray = (value: unknown) =>
+  Array.isArray(value) ? value.map((entry) => textValue(entry)).filter(Boolean) : [];
+
+const mapPassPlan = (item: PlatformItem): PassPlan => ({
+  id: item.id,
+  name: textValue(item.name, "Untitled plan"),
+  price: typeof item.price === "number" ? item.price : Number(item.price) || 0,
+  description: textValue(item.description),
+  features: stringArray(item.features),
+  popular: item.popular === true || textValue(item.popular).toLowerCase() === "true",
+  type: textValue(item.type, "visitor").toLowerCase() === "business" ? "business" : "visitor",
+});
 
 export default function AdminPassesPage() {
-  const [plans, setPlans] = useState<PassPlan[]>(PASS_PLANS);
+  const plansResource = usePlatformResource<PlatformItem>("pass_plan");
+  const [plans, setPlans] = useState<PassPlan[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | "visitor" | "business">("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | PassType>("all");
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isNewPlan, setIsNewPlan] = useState(false);
   const [currentPlan, setCurrentPlan] = useState<PassPlan | null>(null);
   const [deletePlanTarget, setDeletePlanTarget] = useState<PassPlan | null>(null);
   const [newFeature, setNewFeature] = useState("");
+
+  useEffect(() => {
+    if (plansResource.data) {
+      setPlans(plansResource.data.map(mapPassPlan));
+    }
+  }, [plansResource.data]);
+
+  const reportError = (err: unknown) => {
+    setActionError(err instanceof Error ? err.message : "Pass plan update failed");
+  };
 
   const filteredPlans = plans.filter((plan) => {
     const matchesSearch = plan.name.toLowerCase().includes(searchTerm.toLowerCase());
@@ -31,13 +73,14 @@ export default function AdminPassesPage() {
   });
 
   const handleEdit = (plan: PassPlan) => {
-    setCurrentPlan({ ...plan });
+    setCurrentPlan({ ...plan, features: [...plan.features] });
+    setIsNewPlan(false);
     setIsEditModalOpen(true);
   };
 
   const handleAddNew = () => {
     setCurrentPlan({
-      id: `plan_${Date.now()}`,
+      id: "",
       name: "",
       price: 0,
       description: "",
@@ -45,6 +88,7 @@ export default function AdminPassesPage() {
       popular: false,
       type: "visitor"
     });
+    setIsNewPlan(true);
     setIsEditModalOpen(true);
   };
 
@@ -53,22 +97,39 @@ export default function AdminPassesPage() {
     if (target) setDeletePlanTarget(target);
   };
 
-  const confirmDeletePlan = () => {
+  const confirmDeletePlan = async () => {
     if (!deletePlanTarget) return;
-    setPlans(plans.filter((p) => p.id !== deletePlanTarget.id));
-    setDeletePlanTarget(null);
+    setActionError(null);
+    try {
+      await plansResource.remove(deletePlanTarget.id);
+      setDeletePlanTarget(null);
+    } catch (err) {
+      reportError(err);
+    }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!currentPlan) return;
-
-    if (plans.find((p) => p.id === currentPlan.id)) {
-      setPlans(plans.map((p) => (p.id === currentPlan.id ? currentPlan : p)));
-    } else {
-      setPlans([...plans, currentPlan]);
+    setActionError(null);
+    const payload = {
+      name: currentPlan.name,
+      price: currentPlan.price,
+      description: currentPlan.description,
+      features: currentPlan.features,
+      popular: currentPlan.popular,
+      type: currentPlan.type,
+    };
+    try {
+      if (isNewPlan) {
+        await plansResource.create(payload);
+      } else {
+        await plansResource.update(currentPlan.id, payload);
+      }
+      setIsEditModalOpen(false);
+      setCurrentPlan(null);
+    } catch (err) {
+      reportError(err);
     }
-    setIsEditModalOpen(false);
-    setCurrentPlan(null);
   };
 
   const addFeature = () => {
@@ -135,6 +196,12 @@ export default function AdminPassesPage() {
           <span>New Plan</span>
         </button>
       </div>
+
+      {(plansResource.error || actionError) && (
+        <div className="rounded-xl border border-red-100 bg-white px-4 py-2.5 text-[11px] font-bold text-red-600">
+          {plansResource.error || actionError}
+        </div>
+      )}
 
       {/* Horizontal Scroll KPI Strip on Mobile (Peeping Card + Dot Slider) */}
       <div>
@@ -319,7 +386,7 @@ export default function AdminPassesPage() {
               <div className="bg-slate-900 px-4 py-3 sm:px-5 sm:py-3.5 text-white flex justify-between items-center">
                 <div>
                   <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider">
-                    {currentPlan.id.startsWith("plan_") ? "Create New" : "Edit"} Pass Plan
+                    {isNewPlan ? "Create New" : "Edit"} Pass Plan
                   </h2>
                   <p className="text-slate-400 text-[11px] font-medium">
                     Configure pass wallet value and access benefits.
@@ -370,9 +437,9 @@ export default function AdminPassesPage() {
                     <select
                       className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-orange-500"
                       value={currentPlan.type}
-                      onChange={(e) =>
-                        setCurrentPlan({ ...currentPlan, type: e.target.value as any })
-                      }
+                        onChange={(e) =>
+                          setCurrentPlan({ ...currentPlan, type: e.target.value as PassType })
+                        }
                     >
                       <option value="visitor">Visitor</option>
                       <option value="business">Business</option>
