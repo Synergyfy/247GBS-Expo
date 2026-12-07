@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import FloatingChat from "@/app/component/FloatingChat";
 import BottomNav from "@/app/component/landing/BottomNav";
 
 const inter = Inter({
@@ -30,7 +29,6 @@ export default function RootLayout({
     <html lang="en" className="scroll-smooth overflow-x-clip max-w-full">
       <body className={`${inter.variable} antialiased font-sans overflow-x-clip max-w-full relative`}>
         {children}
-        <FloatingChat />
         <BottomNav />
       </body>
     </html>

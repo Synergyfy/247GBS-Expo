@@ -38,7 +38,10 @@ function LoginSplitScreen() {
         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-slate-950/60" />
 
         {/* Top Brand */}
-        <Link href="/" className="relative z-10 inline-flex items-center gap-2.5 w-fit">
+        <Link
+          href="/"
+          className="relative z-10 inline-flex items-center gap-2.5 w-fit"
+        >
           <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-sm shadow-md">
             E
           </div>
@@ -53,7 +56,8 @@ function LoginSplitScreen() {
             Elevate your brand presence in the digital expo.
           </h2>
           <p className="text-sm text-slate-200/90 leading-relaxed">
-            Join thousands of exhibitors and global buyers powered by Central Hub Solutions for 24/7 digital trade halls and live commerce.
+            Join thousands of exhibitors and global buyers powered by Central
+            Hub Solutions for 24/7 digital trade halls and live commerce.
           </p>
         </div>
 
@@ -80,7 +84,9 @@ function LoginSplitScreen() {
               <div className="w-7 h-7 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-xs">
                 E
               </div>
-              <span className="font-extrabold text-sm text-slate-900">247GBS Expo</span>
+              <span className="font-extrabold text-sm text-slate-900">
+                247GBS Expo
+              </span>
             </div>
           </div>
 
@@ -88,7 +94,8 @@ function LoginSplitScreen() {
             <div className="mb-5 p-3 bg-orange-50 border border-orange-200 rounded-xl flex items-center gap-2.5 text-xs text-orange-800">
               <Ticket className="w-4 h-4 text-orange-600 shrink-0" />
               <p className="font-medium leading-snug">
-                Sign in with your Central Hub Solutions account to complete your ticket payment.
+                Sign in with your Central Hub Solutions account to complete your
+                ticket payment.
               </p>
             </div>
           )}
@@ -109,7 +116,7 @@ function LoginSplitScreen() {
             className="w-full py-3.5 px-5 rounded-xl bg-white border border-slate-200 hover:border-orange-500 hover:bg-orange-50/40 text-slate-900 font-bold text-xs sm:text-sm shadow-2xs transition-all flex items-center justify-center gap-2.5"
           >
             <LogIn className="w-4 h-4 text-orange-600 shrink-0" />
-            <span>Sign in with MCOM Central</span>
+            <span>Sign in with Central Hub Solution</span>
           </a>
 
           <p className="mt-8 text-center text-[10px] font-semibold tracking-widest uppercase text-slate-400">
