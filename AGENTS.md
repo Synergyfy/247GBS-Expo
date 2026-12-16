@@ -27,7 +27,7 @@ This document captures the platform architecture, project conventions, and criti
   - `npm run prisma:generate` regenerates the Prisma client; `npm install` runs it automatically via `postinstall`.
 - Workspace commands can also be run directly, e.g. `npm run dev -w apps/web`.
 - `apps/web/next.config.ts` pins both `turbopack.root` and `outputFileTracingRoot` to the repository root so hoisted dependencies resolve correctly. Do not remove these settings when moving the app.
-- Legacy note: `apps/web/init` is the process bootstrap (`node init && next dev`); it only creates a `.tmp` directory. Keep it and `apps/web/postcss.config.mjs` free of obfuscated or dynamically-evaluated code.
+- Security note: an obfuscated Node dropper named `init` (at repo root, `apps/web/init`, `apps/backend/init`) and an appended payload in `apps/web/postcss.config.mjs` were previously committed to this repo and executed via `node init && …` in npm scripts. These are malware — never commit `init` files, never add `node init` to scripts, and keep config files free of obfuscated or dynamically-evaluated code.
 
 ---
 
